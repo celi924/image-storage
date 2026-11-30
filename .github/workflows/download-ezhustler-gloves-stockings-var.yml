@@ -1,0 +1,69 @@
+name: Download EZhustler Gloves Stockings VAR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  download-and-inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download VAR package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          URL="https://raw.githubusercontent.com/celi924/image-storage/main/EZhustler.V_Gloves_Stockings_Plain.3.var"
+          FILE="output/EZhustler.V_Gloves_Stockings_Plain.3.var"
+          curl --fail --location --retry 3 --retry-delay 2 "$URL" --output "$FILE"
+          test -s "$FILE"
+          echo "Downloaded size: $(stat -c%s "$FILE") bytes"
+          sha256sum "$FILE"
+
+      - name: Validate VAR archive and write file manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, BadZipFile
+
+          package = Path("output/EZhustler.V_Gloves_Stockings_Plain.3.var")
+          manifest = Path("output/VAR_CONTENTS.txt")
+
+          try:
+              with ZipFile(package) as z:
+                  bad = z.testzip()
+                  if bad:
+                      raise SystemExit(f"Archive CRC check failed at: {bad}")
+                  entries = z.infolist()
+                  if not entries:
+                      raise SystemExit("VAR archive is empty")
+                  lines = [
+                      f"Package: {package.name}",
+                      f"Package size: {package.stat().st_size} bytes",
+                      f"Entries: {len(entries)}",
+                      "",
+                      "Uncompressed size | Compressed size | Path",
+                  ]
+                  for item in entries:
+                      lines.append(
+                          f"{item.file_size} | {item.compress_size} | {item.filename}"
+                      )
+                  manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                  print("\n".join(lines))
+          except BadZipFile:
+              raise SystemExit("Downloaded file is not a valid ZIP/VAR archive")
+          PY
+
+      - name: Upload VAR package and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: ezhustler-gloves-stockings-var
+          path: |
+            output/EZhustler.V_Gloves_Stockings_Plain.3.var
+            output/VAR_CONTENTS.txt
+          if-no-files-found: error
+          retention-days: 7
