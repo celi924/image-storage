@@ -129,26 +129,32 @@ jobs:
           # Cache world-space source coordinates before the join removes the separate objects.
           source_world_coords={ob.name:[list(ob.matrix_world @ v.co) for v in ob.data.vertices] for ob in sources}
 
-          # Create source identity attributes so joining preserves UVs/materials and vertex provenance.
+          # Add per-source vertex groups before joining; these survive Blender's Join operation.
+          source_group_names={}
+          stock_mat=next((m for m in stocking.data.materials if m and 'MaterialStocking' in m.name),None)
+          if stock_mat is None: raise RuntimeError('Stocking fabric material not found')
+          stock_mat_name=stock_mat.name
+          toe_mat_name=next((m.name for m in stocking.data.materials if m and 'MaterialToeRing' in m.name),None)
+          if toe_mat_name is None: raise RuntimeError('Toe-ring material not found')
           for ob in sources:
-              sid=src_ids[ob.name]; me=ob.data
-              source_material_names[sid]=[m.name if m else None for m in me.materials]
-              original_counts[sid]=len(me.vertices)
-              for attr_name in ['src_obj_id','src_vertex_id','src_face_id','src_material_id']:
-                  old=me.attributes.get(attr_name)
-                  if old: me.attributes.remove(old)
-              a=me.attributes.new(name='src_obj_id',type='INT',domain='POINT')
-              b=me.attributes.new(name='src_vertex_id',type='INT',domain='POINT')
-              for v in me.vertices:
-                  a.data[v.index].value=sid
-                  b.data[v.index].value=v.index
-              c=me.attributes.new(name='src_face_id',type='INT',domain='FACE')
-              d=me.attributes.new(name='src_material_id',type='INT',domain='FACE')
-              for p in me.polygons:
-                  c.data[p.index].value=sid
-                  d.data[p.index].value=p.material_index
+              sid=src_ids[ob.name]
+              original_counts[sid]=len(ob.data.vertices)
+              gname='SRC_'+str(sid)+'_'+ob.name
+              group=ob.vertex_groups.new(name=gname)
+              group.add(list(range(len(ob.data.vertices))),1.0,'REPLACE')
+              source_group_names[sid]=gname
+              if sid in (2,3):
+                  if not any(m and m.name==stock_mat_name for m in ob.data.materials):
+                      ob.data.materials.append(stock_mat)
+                  mat_idx=next(i for i,m in enumerate(ob.data.materials) if m and m.name==stock_mat_name)
+                  for poly in ob.data.polygons: poly.material_index=mat_idx
+                  uv=ob.data.uv_layers.active or ob.data.uv_layers.new(name='UVMap')
+                  for poly in ob.data.polygons:
+                      for li in poly.loop_indices:
+                          vid=ob.data.loops[li].vertex_index
+                          uv.data[li].uv=panel_uv[sid][vid]
 
-          # Join the source objects into the stocking object; source backups remain hidden.
+          # Join the source objects into the stocking object. Original copies remain hidden.
           bpy.ops.object.select_all(action='DESELECT')
           for ob in sources: ob.select_set(True)
           bpy.context.view_layer.objects.active=stocking
@@ -156,52 +162,42 @@ jobs:
           joined=bpy.context.view_layer.objects.active
           joined.name='V Stockings Plain.001'
           me=joined.data
-          aid=me.attributes.get('src_obj_id'); avid=me.attributes.get('src_vertex_id')
-          afid=me.attributes.get('src_face_id'); amat=me.attributes.get('src_material_id')
-          if not all([aid,avid,afid,amat]): raise RuntimeError('Source identity attributes were not preserved by join')
-          vmap={}
-          for v in me.vertices:
-              key=(aid.data[v.index].value,avid.data[v.index].value)
-              vmap[key]=v.index
-          for sid,count in original_counts.items():
-              found=sum(1 for key in vmap if key[0]==sid)
-              if found!=count: raise RuntimeError('Vertex provenance mismatch for '+source_names[sid])
 
-          # Map each original face back to its original material slot.
-          mat_names=[m.name if m else None for m in me.materials]
+          # Build exact source-vertex maps from the joined vertex groups and cached coordinates.
+          from mathutils.kdtree import KDTree
+          vmap={}
+          for sid,name in source_names.items():
+              group=joined.vertex_groups.get(source_group_names[sid])
+              if group is None: raise RuntimeError('Source vertex group lost during join: '+name)
+              members=[]
+              for v in me.vertices:
+                  if any(g.group==group.index and g.weight>0.5 for g in v.groups):
+                      members.append(v.index)
+              if len(members)!=original_counts[sid]:
+                  raise RuntimeError('Source vertex group count mismatch for '+name+': '+str(len(members)))
+              tree=KDTree(len(members))
+              for idx in members:
+                  tree.insert(joined.matrix_world @ me.vertices[idx].co,idx)
+              tree.balance()
+              coords=source_world_coords[name]
+              used=set()
+              for local_id,p in enumerate(coords):
+                  co,idx,dist=tree.find(Vector(p))
+                  if dist>1e-5 or idx in used:
+                      raise RuntimeError('Could not map source vertex exactly for '+name+' vertex '+str(local_id)+' distance '+str(dist))
+                  used.add(idx)
+                  vmap[(sid,local_id)]=idx
+              group.name=name+'_SOURCE'
+
+          # Ensure original materials survived the join and resolve their new slot indices.
           def material_index(name):
-              if name is None: return None
               for i,m in enumerate(me.materials):
                   if m and m.name==name: return i
               return None
-          stock_mat_name=next((n for n in source_material_names[0] if n and 'MaterialStocking' in n),None)
           stock_mat_idx=material_index(stock_mat_name)
-          if stock_mat_idx is None: raise RuntimeError('Stocking fabric material slot not found')
-          for poly in me.polygons:
-              sid=afid.data[poly.index].value
-              smi=amat.data[poly.index].value
-              if sid in (2,3):
-                  poly.material_index=stock_mat_idx
-              else:
-                  names=source_material_names[sid]
-                  name=names[smi] if smi<len(names) else None
-                  idx=material_index(name)
-                  if idx is not None: poly.material_index=idx
-          # UV map for the projected panels, using a simple regular panel layout.
-          uv_layer=me.uv_layers.active or me.uv_layers.new(name='UVMap')
-          for poly in me.polygons:
-              sid=afid.data[poly.index].value
-              if sid not in (2,3): continue
-              for li in poly.loop_indices:
-                  vid=me.loops[li].vertex_index
-                  local_vid=avid.data[vid].value
-                  uv_layer.data[li].uv=panel_uv[sid][local_vid]
-
-          # Remove temporary provenance attributes after the source-to-joined mapping is built.
-          for name in ['src_obj_id','src_vertex_id','src_face_id','src_material_id']:
-              attr=me.attributes.get(name)
-              if attr: me.attributes.remove(attr)
-          me.update()
+          toe_mat_idx=material_index(toe_mat_name)
+          if stock_mat_idx is None or toe_mat_idx is None:
+              raise RuntimeError('Required stocking/toe-ring material slots were lost during join')
 
           # BMesh bridge construction. Every strip uses existing boundary vertices at both ends.
           bm=bmesh.new()
@@ -356,10 +352,6 @@ jobs:
           me.update()
 
           # Restore per-source vertex groups for easy selection inside the combined object.
-          for sid,name in source_names.items():
-              group=joined.vertex_groups.new(name=name+'_SOURCE')
-              ids=[vmap[(sid,i)] for i in range(original_counts[sid])]
-              if ids: group.add(ids,1.0,'REPLACE')
           bridge_group=joined.vertex_groups.new(name='Bridge_Surfaces')
           if bridge_indices: bridge_group.add(bridge_indices,1.0,'REPLACE')
 
@@ -387,9 +379,6 @@ jobs:
               ra,rb=find(a),find(b)
               if ra!=rb: parent[rb]=ra
           for e in me.edges: union(e.vertices[0],e.vertices[1])
-          toe_mat_name=next((n for n in source_material_names[0] if n and 'MaterialToeRing' in n),None)
-          toe_mat_idx=material_index(toe_mat_name)
-          if toe_mat_idx is None: raise RuntimeError('Toe-ring material slot not found after join')
           ring_joined_vertices=set()
           for p in me.polygons:
               if p.material_index==toe_mat_idx:
@@ -456,6 +445,7 @@ jobs:
           bpy.ops.wm.save_as_mainfile(filepath='work/V_Stockings_Plain_heel_connected.blend')
           print('CONNECTED_BLEND_SAVED',flush=True)
           PY
+          set -o pipefail
           xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/connect.py 2>&1 | tee work/connect.log
       - name: Upload connected model and validation
         uses: actions/upload-artifact@v4
