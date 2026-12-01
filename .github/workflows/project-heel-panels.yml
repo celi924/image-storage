@@ -1,0 +1,102 @@
+name: Project heel cloth panels to foot surface
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/project-heel-panels.yml'
+permissions:
+  contents: read
+jobs:
+  project:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender and software display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libxkbcommon0
+          curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+      - name: Download project
+        run: |
+          mkdir -p work
+          curl -L --fail --retry 3 -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+      - name: Project panels and render preview
+        run: |
+          cat > work/project.py <<'PY'
+          import bpy, math, os, json
+          from mathutils import Vector
+          from mathutils.bvhtree import BVHTree
+          bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          body=bpy.data.objects['femalecustom']
+          deps=bpy.context.evaluated_depsgraph_get()
+          bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
+          body_inv=body.matrix_world.inverted()
+          results={}
+          for name in ['Heel_Cloth','Heel_Cloth.001']:
+              ob=bpy.data.objects[name]
+              inv=ob.matrix_world.inverted()
+              ds=[]
+              for v in ob.data.vertices:
+                  p=ob.matrix_world @ v.co
+                  hit=bvh.find_nearest(body_inv @ p)
+                  if not hit or hit[0] is None: raise RuntimeError('No body hit for '+name)
+                  hp=body.matrix_world @ hit[0]
+                  direction=p-hp
+                  dist=direction.length
+                  if dist<1e-7:
+                      direction=body.matrix_world.to_3x3() @ hit[1]
+                  else: direction.normalize()
+                  # Keep a small clearance outside the body surface.
+                  newp=hp+direction*0.002
+                  v.co=inv @ newp
+                  ds.append(dist)
+              ob.data.update()
+              results[name]={'vertex_count':len(ds),'projection_distance_min':min(ds),
+                             'projection_distance_median':sorted(ds)[len(ds)//2],
+                             'projection_distance_max':max(ds)}
+              print('PROJECTED',name,results[name],flush=True)
+          # Keep the original sole mesh untouched and verify exact coordinates.
+          sole=bpy.data.objects['Left_Sole_Mesh.001']
+          results['sole']={'vertices':len(sole.data.vertices),'bounds':[list(sole.matrix_world @ Vector(c)) for c in [
+              (min(v.co.x for v in sole.data.vertices),min(v.co.y for v in sole.data.vertices),min(v.co.z for v in sole.data.vertices)),
+              (max(v.co.x for v in sole.data.vertices),max(v.co.y for v in sole.data.vertices),max(v.co.z for v in sole.data.vertices))]]}
+          with open('work/projection.json','w') as f: json.dump(results,f,indent=2)
+          # Render with Workbench under Xvfb.
+          scene=bpy.context.scene
+          keep=['femalecustom','V Stockings Plain.001','Left_Sole_Mesh.001','Heel_Cloth','Heel_Cloth.001']
+          for obj in bpy.data.objects: obj.hide_render=obj.name not in keep
+          colors={'femalecustom':(0.42,0.42,0.42,1),'V Stockings Plain.001':(0.20,0.52,0.85,1),
+                  'Left_Sole_Mesh.001':(1.0,0.55,0.08,1),'Heel_Cloth':(0.18,0.8,0.35,1),
+                  'Heel_Cloth.001':(0.9,0.2,0.25,1)}
+          for n,c in colors.items():
+              if bpy.data.objects.get(n): bpy.data.objects[n].color=c
+          scene.render.engine='BLENDER_WORKBENCH'
+          scene.display.shading.light='STUDIO'; scene.display.shading.color_type='OBJECT'
+          scene.display.shading.show_shadows=True; scene.display.shading.show_cavity=True
+          scene.display.shading.cavity_type='BOTH'; scene.display.shading.background_type='WORLD'
+          scene.render.resolution_x=1200; scene.render.resolution_y=1000; scene.render.resolution_percentage=100
+          scene.render.image_settings.file_format='PNG'; scene.world.color=(0.055,0.055,0.055)
+          target=Vector((0.11,0.02,0.065))
+          cd=bpy.data.cameras.new('PreviewCamera'); cam=bpy.data.objects.new('PreviewCamera',cd); scene.collection.objects.link(cam); scene.camera=cam; cd.type='ORTHO'
+          def rv(name,off,scale):
+              cam.location=target+Vector(off); cam.rotation_euler=(target-cam.location).to_track_quat('-Z','Y').to_euler()
+              cd.ortho_scale=scale; scene.render.filepath='work/'+name+'.png'; bpy.ops.render.render(write_still=True)
+              assert os.path.getsize(scene.render.filepath)>1000
+          rv('projected_oblique',(0.38,-0.48,0.32),0.42)
+          rv('projected_side',(0.52,0.0,0.08),0.36)
+          rv('projected_bottom',(0,0,-0.5),0.38)
+          bpy.ops.wm.save_as_mainfile(filepath='work/heel_panels_projected_preview.blend')
+          print('PREVIEW_COMPLETE',flush=True)
+          PY
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/project.py 2>&1 | tee work/project.log
+      - name: Upload preview and model
+        uses: actions/upload-artifact@v4
+        with:
+          name: heel-panels-projected-preview
+          path: |
+            work/heel_panels_projected_preview.blend
+            work/projection.json
+            work/project.log
+            work/projected_*.png
+          if-no-files-found: error
+          retention-days: 7
