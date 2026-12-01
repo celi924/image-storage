@@ -29,6 +29,8 @@ jobs:
           from mathutils.bvhtree import BVHTree
 
           bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          if bpy.context.object and bpy.context.object.mode!='OBJECT':
+              bpy.ops.object.mode_set(mode='OBJECT')
           scene=bpy.context.scene
           body=bpy.data.objects['femalecustom']
           stocking=bpy.data.objects['V Stockings Plain.001']
@@ -447,6 +449,10 @@ jobs:
           PY
           set -o pipefail
           xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/connect.py 2>&1 | tee work/connect.log
+          grep -q CONNECTED_BLEND_SAVED work/connect.log
+          test -s work/V_Stockings_Plain_heel_connected.blend
+          test -s work/validation.json
+          test $(find work -maxdepth 1 -name 'connected_*.png' -type f | wc -l) -eq 4
       - name: Upload connected model and validation
         uses: actions/upload-artifact@v4
         with:
