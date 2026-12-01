@@ -32,6 +32,35 @@ jobs:
           bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
           body_inv=body.matrix_world.inverted()
           results={}
+          def boundary_loops(ob, material_index=None):
+              me=ob.data; uses={}
+              for poly in me.polygons:
+                  if material_index is not None and poly.material_index!=material_index: continue
+                  vs=list(poly.vertices)
+                  for i in range(len(vs)):
+                      e=tuple(sorted((vs[i],vs[(i+1)%len(vs)])))
+                      uses[e]=uses.get(e,0)+1
+              bedges=[e for e,n in uses.items() if n==1]
+              adj={}
+              for a,b in bedges:
+                  adj.setdefault(a,set()).add(b); adj.setdefault(b,set()).add(a)
+              unseen=set(adj); result=[]
+              while unseen:
+                  seed=next(iter(unseen)); comp=set(); stack=[seed]; unseen.remove(seed)
+                  while stack:
+                      v=stack.pop(); comp.add(v)
+                      for n in adj[v]:
+                          if n in unseen: unseen.remove(n); stack.append(n)
+                  ends=[v for v in comp if len(adj[v])==1]
+                  cur=ends[0] if ends else next(iter(comp)); prev=None; ordered=[]; remain=set(comp)
+                  while cur in remain:
+                      ordered.append(cur); remain.remove(cur)
+                      nxt=[n for n in adj[cur] if n!=prev and n in remain]
+                      if not nxt: break
+                      prev,cur=cur,nxt[0]
+                  wc=[list(ob.matrix_world @ me.vertices[i].co) for i in ordered]
+                  result.append({'indices':ordered,'closed':not bool(ends),'world_vertices':wc})
+              return sorted(result,key=lambda x:len(x['indices']),reverse=True)
           for name in ['Heel_Cloth','Heel_Cloth.001']:
               ob=bpy.data.objects[name]
               inv=ob.matrix_world.inverted()
@@ -57,13 +86,33 @@ jobs:
                              'projection_distance_max':max(ds),
                              'world_bounds':{'min':[min(p[k] for p in wcoords) for k in range(3)],
                                              'max':[max(p[k] for p in wcoords) for k in range(3)]},
-                             'projected_world_vertices':wcoords}
+                             'projected_world_vertices':wcoords,
+                             'boundary_loops':boundary_loops(ob)}
               print('PROJECTED',name,results[name]['world_bounds'],flush=True)
           # Keep the original sole mesh untouched and verify exact coordinates.
           sole=bpy.data.objects['Left_Sole_Mesh.001']
           results['sole']={'vertices':len(sole.data.vertices),'bounds':[list(sole.matrix_world @ Vector(c)) for c in [
               (min(v.co.x for v in sole.data.vertices),min(v.co.y for v in sole.data.vertices),min(v.co.z for v in sole.data.vertices)),
               (max(v.co.x for v in sole.data.vertices),max(v.co.y for v in sole.data.vertices),max(v.co.z for v in sole.data.vertices))]]}
+          sole_loop=boundary_loops(sole)
+          stocking=bpy.data.objects['V Stockings Plain.001']
+          stock_loops=boundary_loops(stocking)
+          ring_loops=boundary_loops(stocking,0)
+          results['sole']['boundary_loops']=sole_loop
+          results['stocking']={'boundary_loops':stock_loops,'toe_ring_region_loops':ring_loops}
+          # Edge-distance diagnostics for projected heel-panel borders.
+          sole_pts=[Vector(p) for loop in sole_loop for p in loop['world_vertices']]
+          foot_paths=[loop for loop in stock_loops if len(loop['world_vertices'])>40 and max(p[0] for p in loop['world_vertices'])>0]
+          path_pts=[Vector(p) for loop in foot_paths for p in loop['world_vertices']]
+          for name in ['Heel_Cloth','Heel_Cloth.001']:
+              rows=[]
+              for li,loop in enumerate(results[name]['boundary_loops']):
+                  ds=[]
+                  for p in map(Vector,loop['world_vertices']):
+                      ds.append({'sole':min((p-q).length for q in sole_pts),
+                                 'stocking_path':min((p-q).length for q in path_pts) if path_pts else None})
+                  rows.append({'loop_index':li,'indices':loop['indices'],'distances':ds})
+              results[name]['boundary_distances']=rows
           with open('work/projection.json','w') as f: json.dump(results,f,indent=2)
           # Render with Workbench under Xvfb.
           scene=bpy.context.scene
