@@ -1,69 +1,110 @@
-name: Download EZhustler Gloves Stockings VAR
+name: Inspect EZhustler Stockings Mesh
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/download-ezhustler-gloves-stockings-var.yml"
 
 permissions:
   contents: read
 
 jobs:
-  download-and-inspect:
+  extract-meshes:
     runs-on: ubuntu-latest
     steps:
-      - name: Download VAR package
+      - name: Download and extract VAR
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p output
-          URL="https://raw.githubusercontent.com/celi924/image-storage/main/EZhustler.V_Gloves_Stockings_Plain.3.var"
-          FILE="output/EZhustler.V_Gloves_Stockings_Plain.3.var"
-          curl --fail --location --retry 3 --retry-delay 2 "$URL" --output "$FILE"
-          test -s "$FILE"
-          echo "Downloaded size: $(stat -c%s "$FILE") bytes"
-          sha256sum "$FILE"
+          curl --fail --location --retry 3 "https://raw.githubusercontent.com/celi924/image-storage/main/EZhustler.V_Gloves_Stockings_Plain.3.var" -o output/package.var
+          python -m pip install --disable-pip-version-check UnityPy trimesh matplotlib
+          python - <<'PY'
+          from zipfile import ZipFile
+          from pathlib import Path
+          with ZipFile("output/package.var") as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"CRC failure: {bad}")
+              z.extractall("output/var")
+          print("VAR extracted successfully")
+          PY
 
-      - name: Validate VAR archive and write file manifest
+      - name: Export bundled clothing meshes and previews
         shell: bash
         run: |
           set -euo pipefail
           python - <<'PY'
           from pathlib import Path
-          from zipfile import ZipFile, BadZipFile
+          import UnityPy
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+          import numpy as np
+          import trimesh
 
-          package = Path("output/EZhustler.V_Gloves_Stockings_Plain.3.var")
-          manifest = Path("output/VAR_CONTENTS.txt")
-
-          try:
-              with ZipFile(package) as z:
-                  bad = z.testzip()
-                  if bad:
-                      raise SystemExit(f"Archive CRC check failed at: {bad}")
-                  entries = z.infolist()
-                  if not entries:
-                      raise SystemExit("VAR archive is empty")
-                  lines = [
-                      f"Package: {package.name}",
-                      f"Package size: {package.stat().st_size} bytes",
-                      f"Entries: {len(entries)}",
-                      "",
-                      "Uncompressed size | Compressed size | Path",
-                  ]
-                  for item in entries:
-                      lines.append(
-                          f"{item.file_size} | {item.compress_size} | {item.filename}"
-                      )
-                  manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                  print("\n".join(lines))
-          except BadZipFile:
-              raise SystemExit("Downloaded file is not a valid ZIP/VAR archive")
+          root = Path("output/var/Custom/Clothing/Female/EZhustler")
+          out = Path("output/mesh-inspection")
+          out.mkdir(parents=True, exist_ok=True)
+          report = []
+          for bundle in sorted(root.glob("*/*.vab")):
+              label = bundle.parent.name.replace(" ", "_")
+              report.append(f"\nBUNDLE: {bundle.relative_to(root)}")
+              try:
+                  env = UnityPy.load(str(bundle))
+                  found = 0
+                  for index, obj in enumerate(env.objects):
+                      if obj.type.name != "Mesh":
+                          continue
+                      data = obj.read()
+                      try:
+                          obj_bytes = UnityPy.helpers.MeshHelper.export_obj(data)
+                          if isinstance(obj_bytes, str):
+                              obj_bytes = obj_bytes.encode("utf-8")
+                          obj_path = out / f"{label}_{index:03d}.obj"
+                          obj_path.write_bytes(obj_bytes)
+                          mesh = trimesh.load(str(obj_path), force="mesh", process=False)
+                          if not isinstance(mesh, trimesh.Trimesh) or len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+                              report.append(f"Mesh {index}: OBJ exported but no triangle geometry")
+                              continue
+                          report.append(f"Mesh {index}: {len(mesh.vertices)} vertices, {len(mesh.faces)} faces; {obj_path.name}")
+                          bounds = mesh.bounds
+                          report.append(f"  bounds: {bounds.tolist()}")
+                          # Three orthographic views of the actual exported mesh.
+                          fig = plt.figure(figsize=(15, 5))
+                          for n, (elev, azim, title) in enumerate([(90, -90, "Top"), (0, -90, "Side"), (0, 0, "Front")], 1):
+                              ax = fig.add_subplot(1, 3, n, projection="3d")
+                              tri = mesh.vertices[mesh.faces]
+                              ax.add_collection3d(Poly3DCollection(tri, linewidths=0.02, alpha=0.9))
+                              ax.set_xlim(bounds[0,0], bounds[1,0])
+                              ax.set_ylim(bounds[0,1], bounds[1,1])
+                              ax.set_zlim(bounds[0,2], bounds[1,2])
+                              ax.view_init(elev=elev, azim=azim)
+                              ax.set_title(title)
+                              ax.set_axis_off()
+                              ax.set_box_aspect(np.maximum(bounds[1]-bounds[0], 1e-6))
+                          fig.suptitle(f"{bundle.parent.name} / mesh {index}")
+                          fig.tight_layout()
+                          fig.savefig(out / f"{label}_{index:03d}_views.png", dpi=140)
+                          plt.close(fig)
+                          found += 1
+                      except Exception as exc:
+                          report.append(f"Mesh {index}: export/preview error: {type(exc).__name__}: {exc}")
+                  report.append(f"Mesh objects exported: {found}")
+              except Exception as exc:
+                  report.append(f"Bundle parse error: {type(exc).__name__}: {exc}")
+          (out / "MESH_REPORT.txt").write_text("\n".join(report), encoding="utf-8")
+          print("\n".join(report))
+          if not any(p.suffix == ".obj" for p in out.iterdir()):
+              raise SystemExit("No mesh OBJ was exported; inspect report for parser errors")
           PY
 
-      - name: Upload VAR package and manifest
+      - name: Upload mesh inspection results
         uses: actions/upload-artifact@v4
         with:
-          name: ezhustler-gloves-stockings-var
-          path: |
-            output/EZhustler.V_Gloves_Stockings_Plain.3.var
-            output/VAR_CONTENTS.txt
+          name: ezhustler-stockings-mesh-inspection
+          path: output/mesh-inspection/
           if-no-files-found: error
           retention-days: 7
