@@ -260,7 +260,7 @@ jobs:
           bridge_vertex_refs=[]
           bridge_faces=[]
           seam_records=[]
-          def add_bridge(label,seq_a,seq_b,steps=2):
+          def add_bridge(label,seq_a,seq_b,steps=4):
               bm.verts.ensure_lookup_table()
               if len(seq_a)!=6 or len(seq_b)!=6: raise RuntimeError('Bridge edges must each contain 6 vertices: '+label)
               refs_a=[bm.verts[i] for i in seq_a]
@@ -350,7 +350,7 @@ jobs:
               match=best_window(pts,stock_pts,False)
               if max(match[2])>0.025: raise RuntimeError('Heel-to-stocking seam gap too large: '+ob_name)
               target_local=[stock_loop_ids[i] for i in match[1]]
-              add_bridge(ob_name+'_TO_STOCKING',global_ids(sid,edge),global_ids(sid_stock,target_local),steps=2)
+              add_bridge(ob_name+'_TO_STOCKING',global_ids(sid,edge),global_ids(sid_stock,target_local),steps=4)
 
           # Connect both lower panel edges to separate arcs of the sole boundary.
           used_sole=set()
@@ -361,7 +361,7 @@ jobs:
               if used_sole.intersection(target_local): raise RuntimeError('Sole seam arcs overlap')
               used_sole.update(target_local)
               if max(match[2])>0.045: raise RuntimeError('Heel-to-sole seam gap too large: '+ob_name)
-              add_bridge(ob_name+'_TO_SOLE',global_ids(sid,edge),global_ids(sid_sole,target_local),steps=2)
+              add_bridge(ob_name+'_TO_SOLE',global_ids(sid,edge),global_ids(sid_sole,target_local),steps=4)
 
           # Join the two side panels around the front and rear of the heel.
           for edge_name in ['front','back']:
@@ -370,7 +370,7 @@ jobs:
               pts_a=source_pts('Heel_Cloth',ids_a); pts_b=source_pts('Heel_Cloth.001',ids_b)
               match=pair_edges(pts_a,pts_b)
               seq_b=[ids_b[i] for i in match[1]]
-              add_bridge('HEEL_WRAP_'+edge_name.upper(),global_ids(sid_a,ids_a),global_ids(sid_b,seq_b),steps=2)
+              add_bridge('HEEL_WRAP_'+edge_name.upper(),global_ids(sid_a,ids_a),global_ids(sid_b,seq_b),steps=4)
 
           # Direct toe-ring-side connection: sole toe arc to the first six vertices of the stocking path.
           toe_path_local=stock_loop_ids[:6]
@@ -378,7 +378,21 @@ jobs:
           toe_match=best_window(toe_path_pts,sole_pts,True)
           toe_sole_local=[sole_loop_ids[i] for i in toe_match[1]]
           if used_sole.intersection(toe_sole_local): raise RuntimeError('Toe and heel sole seam arcs overlap')
-          add_bridge('SOLE_TO_TOE_RING_PATH',global_ids(sid_stock,toe_path_local),global_ids(sid_sole,toe_sole_local),steps=2)
+          add_bridge('SOLE_TO_TOE_RING_PATH',global_ids(sid_stock,toe_path_local),global_ids(sid_sole,toe_sole_local),steps=4)
+
+          # Smooth only the interior of the two panels and the new bridge rows; keep all seam vertices fixed.
+          bm.verts.ensure_lookup_table()
+          smooth_refs=list(bridge_vertex_refs)
+          panel_interior=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
+          for sid in [sid_a,sid_b]:
+              smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior)
+          for _ in range(2):
+              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.25,
+                                    use_axis_x=True,use_axis_y=True,use_axis_z=True)
+              for v in smooth_refs:
+                  p=joined.matrix_world @ v.co
+                  projected,_=project_bridge_point(p)
+                  v.co=world_to_local @ projected
 
           assign_bridge_uvs()
           bm.normal_update()
