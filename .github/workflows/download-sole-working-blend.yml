@@ -27,9 +27,10 @@ jobs:
           from pathlib import Path
           p = Path("output/V_Stockings_Plain_sole_working.blend")
           data = p.read_bytes()
-          if not data.startswith(b"BLENDER"):
-              raise SystemExit("Downloaded file does not have a Blender header")
-          print(f"Verified {p.name}: {len(data)} bytes")
+          # Blender may store a .blend file using Zstandard compression.
+          if not (data.startswith(b"BLENDER") or data.startswith(bytes.fromhex("28B52FFD"))):
+              raise SystemExit("Downloaded file has neither a Blender nor a Zstandard header")
+          print(f"Verified {p.name}: {len(data)} bytes; header={data[:8].hex()}")
           PY
       - name: Upload Blender project artifact
         uses: actions/upload-artifact@v4
