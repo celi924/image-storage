@@ -6,7 +6,6 @@ on:
       - '.github/workflows/analyze-heel-geometry.yml'
 permissions:
   contents: read
-  actions: write
 jobs:
   analyze:
     runs-on: ubuntu-latest
@@ -19,19 +18,22 @@ jobs:
         run: |
           mkdir -p work
           curl -L --fail -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
-      - name: Inspect geometry and render views
+      - name: Inspect geometry only (no rendering)
         run: |
           cat > work/analyze.py <<'PY'
-          import bpy, json, math, os
+          import bpy, json, sys
           from mathutils import Vector
-          src='/home/runner/work/image-storage/image-storage/work/source.blend'
-          out='/home/runner/work/image-storage/image-storage/work'
+          print("PYTHON_STARTED", bpy.app.version_string, flush=True)
+          src='work/source.blend'
+          print("OPENING_PROJECT", flush=True)
           bpy.ops.wm.open_mainfile(filepath=src)
+          print("PROJECT_OPENED", len(bpy.data.objects), flush=True)
           names=['femalecustom','Heel_Cloth','Heel_Cloth.001','Left_Sole_Mesh.001','V Stockings Plain.001','Sole_Mesh_Source']
           data={}
           for name in names:
               ob=bpy.data.objects.get(name)
               if not ob: continue
+              print("OBJECT", name, flush=True)
               rec={'type':ob.type,'location':list(ob.location),'dimensions':list(ob.dimensions),'rotation':list(ob.rotation_euler),'scale':list(ob.scale),'modifiers':[{'name':m.name,'type':m.type} for m in ob.modifiers]}
               if ob.type=='MESH':
                   me=ob.data
@@ -41,58 +43,26 @@ jobs:
                   rec['bounds']={'min':[min(p[i] for p in coords) for i in range(3)],'max':[max(p[i] for p in coords) for i in range(3)]}
                   edge_use={}
                   for poly in me.polygons:
-                      for ek in poly.edge_keys:
-                          k=tuple(sorted(ek)); edge_use[k]=edge_use.get(k,0)+1
+                      vs=list(poly.vertices)
+                      for i in range(len(vs)):
+                          k=tuple(sorted((vs[i],vs[(i+1)%len(vs)])))
+                          edge_use[k]=edge_use.get(k,0)+1
                   boundary=[list(k) for k,n in edge_use.items() if n==1]
                   rec['boundary_edge_count']=len(boundary)
-                  rec['boundary_vertex_count']=len(set(i for e in boundary for i in e))
                   rec['boundary_vertices_world']=[coords[i] for i in sorted(set(i for e in boundary for i in e))]
                   rec['sample_vertices_world']=coords[::max(1,len(coords)//100)]
                   rec['vertex_groups']=[g.name for g in ob.vertex_groups]
               data[name]=rec
-          with open(out+'/geometry.json','w') as f: json.dump(data,f,indent=2)
-          # Render orthographic views focused on the foot and ankle cluster.
-          focus_names=['Heel_Cloth','Heel_Cloth.001','Left_Sole_Mesh.001','Sole_Mesh_Source','V Stockings Plain.001','femalecustom']
-          pts=[]
-          for n in focus_names:
-              ob=bpy.data.objects.get(n)
-              if ob and ob.type=='MESH':
-                  pts.extend([ob.matrix_world@Vector(corner) for corner in ob.bound_box])
-          lo=Vector([min(p[i] for p in pts) for i in range(3)])
-          hi=Vector([max(p[i] for p in pts) for i in range(3)])
-          center=(lo+hi)/2
-          span=max(hi-lo)
-          scene=bpy.context.scene
-          scene.render.engine='BLENDER_WORKBENCH'
-          scene.render.resolution_x=1100; scene.render.resolution_y=1100; scene.render.resolution_percentage=100
-          scene.display.shading.light='STUDIO'
-          scene.display.shading.color_type='MATERIAL'
-          scene.display.shading.show_shadows=True
-          scene.display.shading.show_cavity=True
-          scene.display.shading.cavity_type='BOTH'
-          scene.render.image_settings.file_format='PNG'
-          cam_data=bpy.data.cameras.new('InspectionCamera'); cam=bpy.data.objects.new('InspectionCamera',cam_data); scene.collection.objects.link(cam); scene.camera=cam
-          cam.data.type='ORTHO'; cam.data.ortho_scale=span*1.35
-          def aim(obj, target):
-              obj.rotation_euler=(Vector(target)-obj.location).to_track_quat('-Z','Y').to_euler()
-          views=[('front',(0,-1,0.12)),('side',(1,0,0.12)),('top',(0,0,1))]
-          for label,direction in views:
-              d=Vector(direction).normalized()
-              cam.location=center+d*span*2.5
-              aim(cam,center)
-              scene.render.filepath=out+'/'+label+'.png'
-              bpy.ops.render.render(write_still=True)
-          print('ANALYSIS_COMPLETE',json.dumps({k:{'vertices':v.get('vertices'),'boundary_edges':v.get('boundary_edge_count'),'bounds':v.get('bounds')} for k,v in data.items()}))
+          with open('work/geometry.json','w') as f: json.dump(data,f,indent=2)
+          print('ANALYSIS_COMPLETE', flush=True)
           PY
-          blender -b --python work/analyze.py > work/blender.log 2>&1
-          cat work/blender.log
+          blender -b --python work/analyze.py 2>&1 | tee work/blender.log
       - name: Upload analysis
         uses: actions/upload-artifact@v4
         with:
           name: heel-geometry-analysis
           path: |
             work/geometry.json
-            work/front.png
-            work/side.png
-            work/top.png
             work/blender.log
+          if-no-files-found: error
+          retention-days: 7
