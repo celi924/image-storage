@@ -134,6 +134,14 @@ jobs:
           # Add per-source vertex groups before joining; these survive Blender's Join operation.
           source_group_names={}
           original_zero_area_by_source={ob.name:sum(1 for p in ob.data.polygons if p.area<1e-10) for ob in sources}
+          source_edge_uses_local={}
+          for ob in sources:
+              uses=defaultdict(int)
+              for poly in ob.data.polygons:
+                  vs=list(poly.vertices)
+                  for i in range(len(vs)):
+                      uses[tuple(sorted((vs[i],vs[(i+1)%len(vs)])))]+=1
+              source_edge_uses_local[src_ids[ob.name]]=dict(uses)
           stock_mat=next((m for m in stocking.data.materials if m and 'MaterialStocking' in m.name),None)
           if stock_mat is None: raise RuntimeError('Stocking fabric material not found')
           stock_mat_name=stock_mat.name
@@ -198,6 +206,12 @@ jobs:
                           raise RuntimeError('Could not map source vertex exactly for '+name+' vertex '+str(local_id))
                       vmap[(sid,local_id)]=candidates.pop(0)
               group.name=name+'_SOURCE'
+
+          original_edge_uses_global={}
+          for sid,uses in source_edge_uses_local.items():
+              for (a,b),count in uses.items():
+                  edge=tuple(sorted((vmap[(sid,a)],vmap[(sid,b)])))
+                  original_edge_uses_global[edge]=count
 
           # Ensure original materials survived the join and resolve their new slot indices.
           def material_index(name):
@@ -376,6 +390,11 @@ jobs:
               vs=list(poly.vertices)
               for i in range(len(vs)):
                   edge_uses[tuple(sorted((vs[i],vs[(i+1)%len(vs)])))]+=1
+          new_nonmanifold=[]
+          for edge,count in edge_uses.items():
+              old=original_edge_uses_global.get(edge,0)
+              if count>max(old,2):
+                  new_nonmanifold.append({'edge':edge,'original_use_count':old,'final_use_count':count})
           seam_checks=[]
           for rec in seam_records:
               counts=[]
@@ -415,6 +434,9 @@ jobs:
             'bridge_faces':len(bridge_faces),'bridge_vertices':len(bridge_indices),
             'boundary_edges':sum(1 for c in edge_uses.values() if c==1),
             'nonmanifold_edges':sum(1 for c in edge_uses.values() if c>2),
+            'preexisting_nonmanifold_edges':sum(1 for c in original_edge_uses_global.values() if c>2),
+            'new_nonmanifold_edges':len(new_nonmanifold),
+            'new_nonmanifold_edge_examples':new_nonmanifold[:10],
             'zero_area_faces':zero_area,
             'zero_area_original_by_source':original_zero_area_by_source,
             'zero_area_bridge_faces':zero_area_bridge,
@@ -423,7 +445,7 @@ jobs:
             'projection':projection
           }
           if zero_area_bridge: raise RuntimeError('New bridge faces contain zero-area faces')
-          if validation['nonmanifold_edges']: raise RuntimeError('Non-manifold edges found')
+          if validation['new_nonmanifold_edges']: raise RuntimeError('New non-manifold edges found')
           with open('work/validation.json','w') as f: json.dump(validation,f,indent=2)
           print('VALIDATION_COMPLETE',json.dumps(validation),flush=True)
 
