@@ -1,0 +1,54 @@
+name: Inspect Blender sole working project
+
+on:
+  push:
+    paths:
+      - ".github/workflows/inspect-sole-working-blend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+      - name: Download project
+        run: |
+          mkdir -p work
+          curl --fail --location --retry 3 "https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend" -o work/source.blend
+      - name: Inspect scene and meshes
+        run: |
+          cat > work/inspect.py <<'PY'
+          import bpy, json
+          from mathutils import Vector
+          src = "/home/runner/work/image-storage/image-storage/work/source.blend"
+          bpy.ops.wm.open_mainfile(filepath=src)
+          out = []
+          for o in bpy.data.objects:
+              item = {"name":o.name,"type":o.type,"location":list(o.location),"dimensions":list(o.dimensions),"modifiers":[m.type for m in o.modifiers]}
+              if o.type == "MESH":
+                  item["vertices"]=len(o.data.vertices)
+                  item["edges"]=len(o.data.edges)
+                  item["polygons"]=len(o.data.polygons)
+                  if o.data.vertices:
+                      coords=[o.matrix_world @ v.co for v in o.data.vertices]
+                      item["bounds"]={"min":[min(v[i] for v in coords) for i in range(3)],"max":[max(v[i] for v in coords) for i in range(3)]}
+              out.append(item)
+          with open("/home/runner/work/image-storage/image-storage/work/scene.json","w") as f: json.dump(out,f,indent=2)
+          print(json.dumps(out,indent=2))
+          PY
+          blender -b --python work/inspect.py | tee work/blender.log
+      - name: Upload inspection results
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-sole-inspection
+          path: |
+            work/scene.json
+            work/blender.log
+          if-no-files-found: error
+          retention-days: 7
