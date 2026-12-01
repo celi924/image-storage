@@ -51,10 +51,14 @@ jobs:
                   v.co=inv @ newp
                   ds.append(dist)
               ob.data.update()
+              wcoords=[list(ob.matrix_world @ v.co) for v in ob.data.vertices]
               results[name]={'vertex_count':len(ds),'projection_distance_min':min(ds),
                              'projection_distance_median':sorted(ds)[len(ds)//2],
-                             'projection_distance_max':max(ds)}
-              print('PROJECTED',name,results[name],flush=True)
+                             'projection_distance_max':max(ds),
+                             'world_bounds':{'min':[min(p[k] for p in wcoords) for k in range(3)],
+                                             'max':[max(p[k] for p in wcoords) for k in range(3)]},
+                             'projected_world_vertices':wcoords}
+              print('PROJECTED',name,results[name]['world_bounds'],flush=True)
           # Keep the original sole mesh untouched and verify exact coordinates.
           sole=bpy.data.objects['Left_Sole_Mesh.001']
           results['sole']={'vertices':len(sole.data.vertices),'bounds':[list(sole.matrix_world @ Vector(c)) for c in [
