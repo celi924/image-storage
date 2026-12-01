@@ -1,0 +1,43 @@
+name: Fetch Blender progress screenshots
+
+on:
+  push:
+    paths:
+      - ".github/workflows/fetch-blender-progress-screenshots.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download four screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          for suffix in 527 293 915 802; do
+            file="ScreenShot_2026-12-01_$(case "$suffix" in 527) echo 132653;; 293) echo 132711;; 915) echo 132744;; 802) echo 132757;; esac)_$suffix.png"
+            curl --fail --location --retry 3 \
+              "https://raw.githubusercontent.com/celi924/image-storage/HEAD/$file" \
+              --output "output/$file"
+            test -s "output/$file"
+            python - "$file" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path("output") / sys.argv[1]
+          data = p.read_bytes()
+          if not data.startswith(bytes.fromhex("89504E470D0A1A0A")):
+              raise SystemExit(f"Invalid PNG: {p.name}")
+          print(f"Verified {p.name}: {len(data)} bytes")
+          PY
+          done
+      - name: Upload screenshots as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-progress-screenshots-2026-12-01
+          path: output/*.png
+          if-no-files-found: error
+          retention-days: 7
