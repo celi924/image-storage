@@ -1,0 +1,27 @@
+name: Debug Blender headless
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/debug-blender-headless.yml'
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+      - name: Test Blender startup
+        run: |
+          set -x
+          blender --version
+          blender -b --factory-startup --python-expr "import bpy; print('BLENDER_START_OK', bpy.app.version_string)"
+      - name: Test project opening
+        run: |
+          mkdir -p work
+          curl -L --fail -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+          file work/source.blend
+          blender -b --python-expr "import bpy; print('BEFORE_OPEN'); bpy.ops.wm.open_mainfile(filepath='work/source.blend'); print('PROJECT_OPEN_OK', len(bpy.data.objects))"
