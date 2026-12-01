@@ -1,0 +1,87 @@
+name: Render sole geometry diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/render-sole-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender 5.3
+        run: |
+          curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+      - name: Download project
+        run: |
+          mkdir -p work
+          curl -L --fail --retry 3 -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+      - name: Render diagnostic views
+        run: |
+          cat > work/render.py <<'PY'
+          import bpy, math, os
+          from mathutils import Vector
+          bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          scene=bpy.context.scene
+          keep=['femalecustom','V Stockings Plain.001','Left_Sole_Mesh.001','Heel_Cloth','Heel_Cloth.001','Sole_Mesh_Source']
+          for ob in bpy.data.objects:
+              ob.hide_render = ob.name not in keep
+          colors={
+            'femalecustom':(0.42,0.42,0.42,1),
+            'V Stockings Plain.001':(0.20,0.52,0.85,1),
+            'Left_Sole_Mesh.001':(1.0,0.55,0.08,1),
+            'Heel_Cloth':(0.18,0.8,0.35,1),
+            'Heel_Cloth.001':(0.9,0.2,0.25,1),
+            'Sole_Mesh_Source':(0.7,0.7,0.7,1)
+          }
+          for name,c in colors.items():
+              ob=bpy.data.objects.get(name)
+              if ob: ob.color=c
+          src=bpy.data.objects.get('Sole_Mesh_Source')
+          if src: src.hide_render=True
+          scene.render.engine='BLENDER_WORKBENCH'
+          scene.display.shading.light='STUDIO'
+          scene.display.shading.color_type='OBJECT'
+          scene.display.shading.show_shadows=True
+          scene.display.shading.show_cavity=True
+          scene.display.shading.cavity_type='BOTH'
+          scene.display.shading.show_specular_highlight=True
+          scene.display.shading.background_type='WORLD'
+          scene.render.resolution_x=1200
+          scene.render.resolution_y=1000
+          scene.render.resolution_percentage=100
+          scene.render.image_settings.file_format='PNG'
+          scene.render.film_transparent=False
+          scene.world.color=(0.055,0.055,0.055)
+          target=Vector((0.11,0.02,0.065))
+          cam_data=bpy.data.cameras.new('DiagnosticCamera')
+          cam=bpy.data.objects.new('DiagnosticCamera',cam_data)
+          scene.collection.objects.link(cam)
+          scene.camera=cam
+          cam.data.type='ORTHO'
+          cam.data.ortho_scale=0.38
+          def render_view(name,offset,scale=0.38):
+              cam.location=target+Vector(offset)
+              direction=target-cam.location
+              cam.rotation_euler=direction.to_track_quat('-Z','Y').to_euler()
+              cam.data.ortho_scale=scale
+              scene.render.filepath='work/'+name+'.png'
+              bpy.ops.render.render(write_still=True)
+          render_view('oblique',(0.38,-0.48,0.32),0.42)
+          render_view('top',(0,0,0.55),0.38)
+          render_view('outer_side',(0.52,0.0,0.08),0.36)
+          render_view('sole_bottom',(0,0,-0.5),0.38)
+          print('DIAGNOSTIC_RENDER_COMPLETE',bpy.app.version_string)
+          PY
+          ./blender-5.3.0-linux-x64/blender -b --python work/render.py 2>&1 | tee work/render.log
+      - name: Upload diagnostic images
+        uses: actions/upload-artifact@v4
+        with:
+          name: sole-diagnostic-views
+          path: |
+            work/*.png
+            work/render.log
+          if-no-files-found: error
+          retention-days: 7
