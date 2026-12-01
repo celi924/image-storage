@@ -1,0 +1,40 @@
+name: Download Blender sole working file
+
+on:
+  push:
+    paths:
+      - ".github/workflows/download-sole-working-blend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Blender project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend" \
+            --output output/V_Stockings_Plain_sole_working.blend
+          test -s output/V_Stockings_Plain_sole_working.blend
+          file output/V_Stockings_Plain_sole_working.blend
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("output/V_Stockings_Plain_sole_working.blend")
+          data = p.read_bytes()
+          if not data.startswith(b"BLENDER"):
+              raise SystemExit("Downloaded file does not have a Blender header")
+          print(f"Verified {p.name}: {len(data)} bytes")
+          PY
+      - name: Upload Blender project artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-sole-working-file
+          path: output/V_Stockings_Plain_sole_working.blend
+          if-no-files-found: error
+          retention-days: 7
