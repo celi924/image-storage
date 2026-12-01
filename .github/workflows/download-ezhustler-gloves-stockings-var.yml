@@ -28,40 +28,122 @@ jobs:
               z.extractall("output/var")
           print("VAR extracted successfully")
           PY
-          python -m pip install --disable-pip-version-check UnityPy
+          python -m pip install --disable-pip-version-check matplotlib
 
-      - name: Inspect Unity bundles and companion files
+      - name: Parse VaM VAB meshes and render previews
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p output/mesh-inspection
           python - <<'PY'
           from pathlib import Path
-          from collections import Counter
-          import UnityPy
+          import struct, math
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
           root = Path("output/var/Custom/Clothing/Female/EZhustler")
-          out = Path("output/asset-inspection")
-          out.mkdir(parents=True, exist_ok=True)
+          out = Path("output/mesh-inspection")
           report = []
-          for p in sorted(root.glob("*/*")):
-              if p.suffix.lower() in {".vaj", ".vam", ".clothingplugins"}:
-                  report += [f"\nTEXT FILE: {p.relative_to(root)}", p.read_text(errors="replace")[:12000]]
-              elif p.suffix.lower() == ".vab":
-                  report.append(f"\nBUNDLE: {p.relative_to(root)} ({p.stat().st_size} bytes)")
-                  try:
-                      env = UnityPy.load(str(p))
-                      counts = Counter(obj.type.name for obj in env.objects)
-                      report.append(f"Object type counts: {dict(counts)}")
-                      for i, obj in enumerate(env.objects):
-                          report.append(f"  object[{i}] type={obj.type.name} path_id={obj.path_id}")
-                          if obj.type.name in {"TextAsset", "MonoBehaviour"}:
-                              try:
-                                  data = obj.read()
-                                  report.append(f"    parsed={str(data)[:2500]}")
-                              except Exception as e:
-                                  report.append(f"    read error={type(e).__name__}: {e}")
-                  except Exception as e:
-                      report.append(f"UnityPy error: {type(e).__name__}: {e}")
-          (out / "ASSET_REPORT.txt").write_text("\n".join(report), encoding="utf-8")
+
+          def parse_vab(path):
+              data = path.read_bytes()
+              pos = 0
+              def take(n):
+                  nonlocal pos
+                  if n < 0 or pos + n > len(data):
+                      raise ValueError(f"Unexpected EOF at byte {pos}, need {n} bytes")
+                  b = data[pos:pos+n]
+                  pos += n
+                  return b
+              def i32():
+                  return struct.unpack("<i", take(4))[0]
+              def string():
+                  n = take(1)[0]
+                  return take(n).decode("utf-8", errors="replace")
+              def face():
+                  mat, sides = struct.unpack("<ii", take(8))
+                  if sides < 3 or sides > 100:
+                      raise ValueError(f"Invalid polygon side count {sides} at byte {pos-4}")
+                  return mat, struct.unpack("<" + "i"*sides, take(4*sides))
+              headers = [string() for _ in range(8)]
+              nv = i32()
+              if not 0 < nv < 5000000: raise ValueError(f"Invalid vertex count {nv}")
+              verts = [struct.unpack("<fff", take(12)) for _ in range(nv)]
+              verts = [(x,z,y) for x,y,z in verts]
+              nm = i32()
+              if not 0 <= nm < 10000: raise ValueError(f"Invalid material count {nm}")
+              mats = [string() for _ in range(nm)]
+              nf = i32()
+              if not 0 < nf < 5000000: raise ValueError(f"Invalid face count {nf}")
+              faces, face_mats = [], []
+              for _ in range(nf):
+                  m, f = face(); face_mats.append(m); faces.append(f)
+              uv_faces = []
+              for _ in range(nf):
+                  _, f = face(); uv_faces.append(f)
+              nuv = i32()
+              if not 0 <= nuv < 10000000: raise ValueError(f"Invalid UV count {nuv}")
+              uvs = [struct.unpack("<ff", take(8)) for _ in range(nuv)]
+              if pos != len(data):
+                  report.append(f"NOTE {path.name}: {len(data)-pos} trailing bytes")
+              for fi, (f, uf) in enumerate(zip(faces, uv_faces)):
+                  if len(f) != len(uf): raise ValueError(f"Face {fi}: vertex/UV corner count mismatch")
+                  if any(i < 0 or i >= nv for i in f): raise ValueError(f"Face {fi}: vertex index out of range")
+                  if any(i < 0 or i >= nuv for i in uf): raise ValueError(f"Face {fi}: UV index out of range")
+                  if face_mats[fi] < 0 or face_mats[fi] >= max(nm,1): raise ValueError(f"Face {fi}: material index out of range")
+              return headers, verts, mats, faces, face_mats, uvs, uv_faces, pos, len(data)
+
+          for p in sorted(root.glob("*/*.vab")):
+              name = p.stem
+              try:
+                  headers, verts, mats, faces, fm, uvs, ufaces, pos, total = parse_vab(p)
+                  obj = out / f"{name}.obj"
+                  with obj.open("w", encoding="utf-8") as f:
+                      f.write(f"o {name.replace(' ','_')}\n")
+                      for v in verts: f.write("v %.9g %.9g %.9g\n" % v)
+                      for uv in uvs: f.write("vt %.9g %.9g\n" % uv)
+                      lastmat = None
+                      for fi, (face, uvface, mi) in enumerate(zip(faces, ufaces, fm)):
+                          mat = mats[mi] if mats else "Material"
+                          if mat != lastmat:
+                              f.write("usemtl " + mat.replace(" ","_") + "\n")
+                              lastmat = mat
+                          refs = ["%d/%d" % (vi+1, ui+1) for vi,ui in zip(face,uvface)]
+                          f.write("f " + " ".join(refs) + "\n")
+                  report.append(f"\nMODEL: {p.relative_to(root)}")
+                  report.append(f"Bytes: {total}; parsed through byte: {pos}")
+                  report.append(f"Header strings: {headers}")
+                  report.append(f"Vertices: {len(verts)}; faces: {len(faces)}; UVs: {len(uvs)}; materials: {mats}")
+                  mins = [min(v[i] for v in verts) for i in range(3)]
+                  maxs = [max(v[i] for v in verts) for i in range(3)]
+                  report.append(f"Bounds: min={mins}; max={maxs}")
+                  # Three orthographic views to inspect the complete clothing silhouette.
+                  fig = plt.figure(figsize=(15,5))
+                  tri = []
+                  for face in faces:
+                      for k in range(1, len(face)-1):
+                          tri.append([verts[face[0]], verts[face[k]], verts[face[k+1]]])
+                  views = [(90,-90,"Top"), (0,-90,"Front"), (0,0,"Side")]
+                  for i,(elev,azim,title) in enumerate(views,1):
+                      ax = fig.add_subplot(1,3,i,projection="3d")
+                      coll = Poly3DCollection(tri, linewidths=0.025, alpha=0.9)
+                      coll.set_edgecolor("black")
+                      ax.add_collection3d(coll)
+                      ax.set_xlim(mins[0],maxs[0]); ax.set_ylim(mins[1],maxs[1]); ax.set_zlim(mins[2],maxs[2])
+                      ax.set_box_aspect([max(maxs[j]-mins[j],1e-5) for j in range(3)])
+                      ax.view_init(elev=elev, azim=azim)
+                      ax.set_title(title); ax.set_axis_off()
+                  fig.suptitle(name)
+                  fig.tight_layout()
+                  fig.savefig(out / f"{name}_views.png", dpi=160)
+                  plt.close(fig)
+                  report.append(f"OBJ exported: {obj.name}")
+              except Exception as e:
+                  report.append(f"\nFAILED {p}: {type(e).__name__}: {e}")
+                  raise
+          (out / "MESH_REPORT.txt").write_text("\n".join(report), encoding="utf-8")
           print("\n".join(report))
           PY
 
