@@ -94,6 +94,7 @@ jobs:
           if body and body.type=='MESH':
               deps=bpy.context.evaluated_depsgraph_get()
               bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
+              body_inv=body.matrix_world.inverted()
               for name in ['Heel_Cloth','Heel_Cloth.001','Left_Sole_Mesh.001']:
                   ob=bpy.data.objects.get(name)
                   if not ob: continue
@@ -101,9 +102,11 @@ jobs:
                   stride=max(1,len(coords)//120)
                   near=[]
                   for i,p in enumerate(coords[::stride]):
-                      hit=bvh.find_nearest(p)
+                      # BVHTree.FromObject returns body-local coordinates; convert both ways.
+                      hit=bvh.find_nearest(body_inv @ p)
                       if hit and hit[0] is not None:
-                          near.append({'source':list(p),'body':list(hit[0]),'distance':hit[3]})
+                          hp=body.matrix_world @ hit[0]
+                          near.append({'source':list(p),'body':list(hp),'distance':(hp-p).length})
                   out['objects'][name]['nearest_body_samples']=near
           with open('work/boundaries.json','w') as f: json.dump(out,f,indent=2)
           print('BOUNDARY_ANALYSIS_COMPLETE',bpy.app.version_string)
