@@ -61,6 +61,12 @@ jobs:
           deps=bpy.context.evaluated_depsgraph_get()
           body_bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
           body_inv=body.matrix_world.inverted()
+          def body_normal_world(p):
+              hit=body_bvh.find_nearest(body_inv @ p)
+              if not hit or hit[0] is None: return Vector((0,0,1))
+              n=body.matrix_world.to_3x3() @ hit[1]
+              if n.length>1e-8: n.normalize()
+              return n
           def project_panel(ob):
               inv=ob.matrix_world.inverted()
               ds=[]
@@ -78,6 +84,15 @@ jobs:
                   v.co=inv @ (hp+direction*0.002)
                   ds.append(dist)
               ob.data.update()
+              # Orient each projected panel face to the outward body normal and enable smooth shading.
+              bm_panel=bmesh.new(); bm_panel.from_mesh(ob.data)
+              for face in bm_panel.faces:
+                  face.normal_update()
+                  center=ob.matrix_world @ face.calc_center_median()
+                  fn=ob.matrix_world.to_3x3() @ face.normal
+                  if fn.dot(body_normal_world(center))<0: face.normal_flip()
+                  face.smooth=True
+              bm_panel.to_mesh(ob.data); bm_panel.free(); ob.data.update()
               return {'min':min(ds),'median':sorted(ds)[len(ds)//2],'max':max(ds)}
           projection={}
           for ob in [heel_a,heel_b]:
@@ -233,11 +248,7 @@ jobs:
           def world_pos(idx):
               return joined.matrix_world @ me.vertices[idx].co
           def body_normal_at(p):
-              hit=body_bvh.find_nearest(body_inv @ p)
-              if not hit or hit[0] is None: return Vector((0,0,1))
-              n=body.matrix_world.to_3x3() @ hit[1]
-              if n.length>1e-8: n.normalize()
-              return n
+              return body_normal_world(p)
           def project_bridge_point(p):
               hit=body_bvh.find_nearest(body_inv @ p)
               if not hit or hit[0] is None: raise RuntimeError('Bridge point missed body surface')
@@ -457,10 +468,37 @@ jobs:
           joined.select_set(True)
           bpy.context.view_layer.objects.active=joined
 
-          # Render diagnostic views with the original body visible.
-          for ob in bpy.data.objects:
-              if ob.name.startswith('SOURCE_BACKUP') or ob.name.endswith('_SOURCE_BACKUP'):
-                  ob.hide_render=True
+          # Create a temporary color-coded copy for geometric inspection; the saved mesh keeps original materials.
+          debug_obj=joined.copy()
+          debug_obj.data=joined.data.copy()
+          scene.collection.objects.link(debug_obj)
+          debug_obj.name='DEBUG_ConnectedMesh'
+          joined.hide_render=True
+          debug_materials=[]
+          def debug_mat(name,color):
+              m=bpy.data.materials.new(name)
+              m.diffuse_color=color
+              debug_materials.append(m)
+              return m
+          dbg_stock=debug_mat('__DEBUG_Stocking',(0.18,0.48,0.85,1))
+          dbg_sole=debug_mat('__DEBUG_Sole',(1.0,0.55,0.08,1))
+          dbg_a=debug_mat('__DEBUG_HeelA',(0.15,0.8,0.3,1))
+          dbg_b=debug_mat('__DEBUG_HeelB',(0.9,0.2,0.25,1))
+          dbg_bridge=debug_mat('__DEBUG_Bridge',(0.95,0.85,0.12,1))
+          debug_obj.data.materials.clear()
+          for m in [dbg_stock,dbg_sole,dbg_a,dbg_b,dbg_bridge]:
+              debug_obj.data.materials.append(m)
+          sets={}
+          for sid,name in source_names.items():
+              sets[name]={vmap[(sid,i)] for i in range(original_counts[sid])}
+          for poly in debug_obj.data.polygons:
+              vs=set(poly.vertices)
+              if poly.index in bridge_face_indices: poly.material_index=4
+              elif vs.issubset(sets['Left_Sole_Mesh.001']): poly.material_index=1
+              elif vs.issubset(sets['Heel_Cloth']): poly.material_index=2
+              elif vs.issubset(sets['Heel_Cloth.001']): poly.material_index=3
+              else: poly.material_index=0
+          debug_obj.hide_render=False
           scene.render.engine='BLENDER_WORKBENCH'
           scene.display.shading.light='STUDIO'; scene.display.shading.color_type='MATERIAL'
           scene.display.shading.show_shadows=True; scene.display.shading.show_cavity=True
@@ -470,7 +508,9 @@ jobs:
           target=Vector((0.11,0.02,0.065))
           cd=bpy.data.cameras.new('ConnectedPreviewCamera'); cam=bpy.data.objects.new('ConnectedPreviewCamera',cd)
           scene.collection.objects.link(cam); scene.camera=cam; cd.type='ORTHO'
-          keep={'femalecustom','V Stockings Plain.001','V Stockings Plain'}
+          for ob in bpy.data.objects:
+              if ob.name.startswith('SOURCE_BACKUP') or ob.name.endswith('_SOURCE_BACKUP'): ob.hide_render=True
+          keep={'femalecustom','V Stockings Plain','DEBUG_ConnectedMesh'}
           for ob in bpy.data.objects:
               if ob.type=='MESH' and ob.name not in keep and not ob.name.endswith('_SOURCE_BACKUP'): ob.hide_render=True
           def render_view(name,offset,scale):
@@ -483,7 +523,11 @@ jobs:
           render_view('connected_side',(0.52,0.0,0.08),0.36)
           render_view('connected_bottom',(0,0,-0.5),0.38)
           render_view('connected_top',(0,0,0.55),0.38)
-
+          # Remove the diagnostic copy/materials; the final object retains the original material slots.
+          bpy.data.objects.remove(debug_obj,do_unlink=True)
+          joined.hide_render=False
+          for m in debug_materials:
+              if m.users==0: bpy.data.materials.remove(m)
           bpy.ops.wm.save_as_mainfile(filepath='work/V_Stockings_Plain_heel_connected.blend')
           print('CONNECTED_BLEND_SAVED',flush=True)
           PY
