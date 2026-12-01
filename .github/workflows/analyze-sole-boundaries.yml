@@ -1,0 +1,120 @@
+name: Analyze sole and toe-ring boundaries
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/analyze-sole-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender 5.3
+        run: |
+          curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+          BLENDER=$(find . -maxdepth 2 -type f -path './blender-5.3.0-linux-x64/blender' | head -1)
+          "$BLENDER" --version
+      - name: Download project
+        run: |
+          mkdir -p work
+          curl -L --fail --retry 3 -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+      - name: Extract seam and material data
+        run: |
+          cat > work/inspect.py <<'PY'
+          import bpy, json, math
+          from collections import defaultdict, deque
+          from mathutils import Vector
+          from mathutils.bvhtree import BVHTree
+          bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          names=['Heel_Cloth','Heel_Cloth.001','Left_Sole_Mesh.001','V Stockings Plain.001','Sole_Mesh_Source','femalecustom']
+          out={'blender':bpy.app.version_string,'objects':{}}
+          def worldcoords(ob):
+              return [ob.matrix_world @ v.co for v in ob.data.vertices]
+          def loops_for(me, coords):
+              uses=defaultdict(list)
+              for p in me.polygons:
+                  vs=list(p.vertices)
+                  for i in range(len(vs)):
+                      e=tuple(sorted((vs[i],vs[(i+1)%len(vs)])))
+                      uses[e].append(p.index)
+              boundary=[e for e,u in uses.items() if len(u)==1]
+              adj=defaultdict(set)
+              for a,b in boundary:
+                  adj[a].add(b); adj[b].add(a)
+              unseen=set(adj); loops=[]
+              while unseen:
+                  seed=next(iter(unseen)); comp=[]; q=[seed]; unseen.remove(seed)
+                  while q:
+                      v=q.pop(); comp.append(v)
+                      for n in adj[v]:
+                          if n in unseen: unseen.remove(n); q.append(n)
+                  # order if simple closed loop
+                  ordered=[]; remaining=set(comp); cur=comp[0]; prev=None
+                  while cur in remaining:
+                      ordered.append(cur); remaining.remove(cur)
+                      nxt=[x for x in adj[cur] if x!=prev and x in remaining]
+                      if not nxt: break
+                      prev,cur=cur,nxt[0]
+                  pts=[list(coords[i]) for i in ordered]
+                  arr=[coords[i] for i in comp]
+                  loops.append({'vertex_count':len(comp),'edge_count':sum(len(adj[i]) for i in comp)//2,
+                                'closed':all(len(adj[i])==2 for i in comp),
+                                'bounds':{'min':[min(p[k] for p in arr) for k in range(3)],
+                                          'max':[max(p[k] for p in arr) for k in range(3)]},
+                                'ordered_vertices':pts})
+              return loops
+          for name in names:
+              ob=bpy.data.objects.get(name)
+              if not ob or ob.type!='MESH': continue
+              me=ob.data; coords=worldcoords(ob)
+              rec={'vertices':len(me.vertices),'edges':len(me.edges),'polygons':len(me.polygons),
+                   'materials':[m.name if m else None for m in me.materials],
+                   'material_face_counts':{},'boundary_loops':loops_for(me,coords)}
+              for p in me.polygons:
+                  key=str(p.material_index)
+                  rec['material_face_counts'][key]=rec['material_face_counts'].get(key,0)+1
+              # Per-material vertex bounds and face sample points
+              mats={}
+              for mi,mat in enumerate(me.materials):
+                  faces=[p for p in me.polygons if p.material_index==mi]
+                  vids=sorted(set(v for p in faces for v in p.vertices))
+                  if vids:
+                      ps=[coords[i] for i in vids]
+                      mats[mat.name]={'face_count':len(faces),'vertex_count':len(vids),
+                        'bounds':{'min':[min(p[k] for p in ps) for k in range(3)],
+                                  'max':[max(p[k] for p in ps) for k in range(3)]},
+                        'sample_face_centers':[list(ob.matrix_world @ p.center) for p in faces[::max(1,len(faces)//80)]]}
+              rec['material_regions']=mats
+              rec['sample_vertices']=[list(p) for p in coords[::max(1,len(coords)//150)]]
+              out['objects'][name]=rec
+          # Closest body surface samples for sole and heel cloth
+          body=bpy.data.objects.get('femalecustom')
+          if body and body.type=='MESH':
+              deps=bpy.context.evaluated_depsgraph_get()
+              bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
+              for name in ['Heel_Cloth','Heel_Cloth.001','Left_Sole_Mesh.001']:
+                  ob=bpy.data.objects.get(name)
+                  if not ob: continue
+                  coords=worldcoords(ob)
+                  stride=max(1,len(coords)//120)
+                  near=[]
+                  for i,p in enumerate(coords[::stride]):
+                      hit=bvh.find_nearest(p)
+                      if hit and hit[0] is not None:
+                          near.append({'source':list(p),'body':list(hit[0]),'distance':hit[3]})
+                  out['objects'][name]['nearest_body_samples']=near
+          with open('work/boundaries.json','w') as f: json.dump(out,f,indent=2)
+          print('BOUNDARY_ANALYSIS_COMPLETE',bpy.app.version_string)
+          PY
+          ./blender-5.3.0-linux-x64/blender -b --python work/inspect.py 2>&1 | tee work/blender.log
+      - name: Upload analysis
+        uses: actions/upload-artifact@v4
+        with:
+          name: sole-boundary-analysis
+          path: |
+            work/boundaries.json
+            work/blender.log
+          if-no-files-found: error
+          retention-days: 7
