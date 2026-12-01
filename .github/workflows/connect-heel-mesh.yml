@@ -234,6 +234,7 @@ jobs:
           bridge_faces=[]
           seam_records=[]
           def add_bridge(label,seq_a,seq_b,steps=2):
+              bm.verts.ensure_lookup_table()
               if len(seq_a)!=6 or len(seq_b)!=6: raise RuntimeError('Bridge edges must each contain 6 vertices: '+label)
               refs_a=[bm.verts[i] for i in seq_a]
               refs_b=[bm.verts[i] for i in seq_b]
