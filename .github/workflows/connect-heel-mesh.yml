@@ -1,0 +1,472 @@
+name: Connect heel cloth to stocking and sole
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/connect-heel-mesh.yml'
+permissions:
+  contents: read
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender and software display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libxkbcommon0
+          curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+      - name: Download original project
+        run: |
+          mkdir -p work
+          curl -L --fail --retry 3 -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+      - name: Build connected heel mesh and validate
+        run: |
+          cat > work/connect.py <<'PY'
+          import bpy, bmesh, math, json, os
+          from collections import defaultdict
+          from mathutils import Vector
+          from mathutils.bvhtree import BVHTree
+
+          bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          scene=bpy.context.scene
+          body=bpy.data.objects['femalecustom']
+          stocking=bpy.data.objects['V Stockings Plain.001']
+          sole=bpy.data.objects['Left_Sole_Mesh.001']
+          heel_a=bpy.data.objects['Heel_Cloth']
+          heel_b=bpy.data.objects['Heel_Cloth.001']
+          sources=[stocking,sole,heel_a,heel_b]
+          src_ids={stocking.name:0,sole.name:1,heel_a.name:2,heel_b.name:3}
+          source_names={v:k for k,v in src_ids.items()}
+          source_material_names={}
+          panel_uv={}
+          original_counts={}
+
+          # Preserve source objects as hidden, editable backups before modifying anything.
+          backup=bpy.data.collections.new('SOURCE_BACKUPS_HIDDEN')
+          scene.collection.children.link(backup)
+          for ob in sources:
+              dup=ob.copy()
+              if ob.data: dup.data=ob.data.copy()
+              backup.objects.link(dup)
+              dup.name=ob.name+'_SOURCE_BACKUP'
+              dup.hide_render=True
+              dup.hide_viewport=True
+              try: dup.hide_set(True)
+              except: pass
+
+          # Project the two flat heel panels onto the body, retaining a 2 mm outer clearance.
+          deps=bpy.context.evaluated_depsgraph_get()
+          body_bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
+          body_inv=body.matrix_world.inverted()
+          def project_panel(ob):
+              inv=ob.matrix_world.inverted()
+              ds=[]
+              for v in ob.data.vertices:
+                  p=ob.matrix_world @ v.co
+                  hit=body_bvh.find_nearest(body_inv @ p)
+                  if not hit or hit[0] is None: raise RuntimeError('No body surface hit: '+ob.name)
+                  hp=body.matrix_world @ hit[0]
+                  direction=p-hp
+                  dist=direction.length
+                  if dist<1e-8:
+                      direction=body.matrix_world.to_3x3() @ hit[1]
+                  else:
+                      direction.normalize()
+                  v.co=inv @ (hp+direction*0.002)
+                  ds.append(dist)
+              ob.data.update()
+              return {'min':min(ds),'median':sorted(ds)[len(ds)//2],'max':max(ds)}
+          projection={}
+          for ob in [heel_a,heel_b]:
+              # Remember a simple 0..1 planar UV map before projection changes coordinates.
+              coords=[ob.matrix_world @ v.co for v in ob.data.vertices]
+              yr=[p.y for p in coords]; zr=[p.z for p in coords]
+              ymin,ymax=min(yr),max(yr); zmin,zmax=min(zr),max(zr)
+              panel_uv[src_ids[ob.name]]={i:((p.y-ymin)/(ymax-ymin),(p.z-zmin)/(zmax-zmin)) for i,p in enumerate(coords)}
+              projection[ob.name]=project_panel(ob)
+              print('PANEL_PROJECTED',ob.name,projection[ob.name],flush=True)
+
+          # Extract boundary paths with reliable endpoint-first ordering.
+          def boundary_loops(ob):
+              me=ob.data; uses=defaultdict(int)
+              for poly in me.polygons:
+                  vs=list(poly.vertices)
+                  for i in range(len(vs)):
+                      uses[tuple(sorted((vs[i],vs[(i+1)%len(vs)])))]+=1
+              bedges=[e for e,n in uses.items() if n==1]
+              adj=defaultdict(set)
+              for a,b in bedges: adj[a].add(b); adj[b].add(a)
+              unseen=set(adj); loops=[]
+              while unseen:
+                  seed=next(iter(unseen)); comp=set(); stack=[seed]; unseen.remove(seed)
+                  while stack:
+                      v=stack.pop(); comp.add(v)
+                      for n in adj[v]:
+                          if n in unseen: unseen.remove(n); stack.append(n)
+                  ends=[v for v in comp if len(adj[v])==1]
+                  cur=ends[0] if ends else next(iter(comp)); prev=None; ordered=[]; remain=set(comp)
+                  while cur in remain:
+                      ordered.append(cur); remain.remove(cur)
+                      nxt=[n for n in adj[cur] if n!=prev and n in remain]
+                      if not nxt: break
+                      prev,cur=cur,nxt[0]
+                  coords=[list(ob.matrix_world @ me.vertices[i].co) for i in ordered]
+                  loops.append({'indices':ordered,'closed':not bool(ends),'world':coords,'component_size':len(comp)})
+              return sorted(loops,key=lambda x:x['component_size'],reverse=True)
+
+          sole_loops=boundary_loops(sole)
+          if not sole_loops or sole_loops[0]['component_size']<250 or not sole_loops[0]['closed']:
+              raise RuntimeError('Unexpected sole boundary loop topology')
+          sole_loop=sole_loops[0]
+          stock_loops=boundary_loops(stocking)
+          candidates=[l for l in stock_loops if not l['closed'] and l['component_size']>=50 and max(p[0] for p in l['world'])>0]
+          if len(candidates)!=1: raise RuntimeError('Could not uniquely identify positive-X stocking foot boundary')
+          stock_path=candidates[0]
+          if len(stock_path['indices'])<50: raise RuntimeError('Stocking foot boundary ordering incomplete')
+          print('BOUNDARIES',{'sole':len(sole_loop['indices']),'stock_path':len(stock_path['indices'])},flush=True)
+
+          # Create source identity attributes so joining preserves UVs/materials and vertex provenance.
+          for ob in sources:
+              sid=src_ids[ob.name]; me=ob.data
+              source_material_names[sid]=[m.name if m else None for m in me.materials]
+              original_counts[sid]=len(me.vertices)
+              for attr_name in ['src_obj_id','src_vertex_id','src_face_id','src_material_id']:
+                  old=me.attributes.get(attr_name)
+                  if old: me.attributes.remove(old)
+              a=me.attributes.new(name='src_obj_id',type='INT',domain='POINT')
+              b=me.attributes.new(name='src_vertex_id',type='INT',domain='POINT')
+              for v in me.vertices:
+                  a.data[v.index].value=sid
+                  b.data[v.index].value=v.index
+              c=me.attributes.new(name='src_face_id',type='INT',domain='FACE')
+              d=me.attributes.new(name='src_material_id',type='INT',domain='FACE')
+              for p in me.polygons:
+                  c.data[p.index].value=sid
+                  d.data[p.index].value=p.material_index
+
+          # Join the source objects into the stocking object; source backups remain hidden.
+          bpy.ops.object.select_all(action='DESELECT')
+          for ob in sources: ob.select_set(True)
+          bpy.context.view_layer.objects.active=stocking
+          bpy.ops.object.join()
+          joined=bpy.context.view_layer.objects.active
+          joined.name='V Stockings Plain.001'
+          me=joined.data
+          aid=me.attributes.get('src_obj_id'); avid=me.attributes.get('src_vertex_id')
+          afid=me.attributes.get('src_face_id'); amat=me.attributes.get('src_material_id')
+          if not all([aid,avid,afid,amat]): raise RuntimeError('Source identity attributes were not preserved by join')
+          vmap={}
+          for v in me.vertices:
+              key=(aid.data[v.index].value,avid.data[v.index].value)
+              vmap[key]=v.index
+          for sid,count in original_counts.items():
+              found=sum(1 for key in vmap if key[0]==sid)
+              if found!=count: raise RuntimeError('Vertex provenance mismatch for '+source_names[sid])
+
+          # Map each original face back to its original material slot.
+          mat_names=[m.name if m else None for m in me.materials]
+          def material_index(name):
+              if name is None: return None
+              for i,m in enumerate(me.materials):
+                  if m and m.name==name: return i
+              return None
+          stock_mat_name=next((n for n in source_material_names[0] if n and 'MaterialStocking' in n),None)
+          stock_mat_idx=material_index(stock_mat_name)
+          if stock_mat_idx is None: raise RuntimeError('Stocking fabric material slot not found')
+          for poly in me.polygons:
+              sid=afid.data[poly.index].value
+              smi=amat.data[poly.index].value
+              if sid in (2,3):
+                  poly.material_index=stock_mat_idx
+              else:
+                  names=source_material_names[sid]
+                  name=names[smi] if smi<len(names) else None
+                  idx=material_index(name)
+                  if idx is not None: poly.material_index=idx
+          # UV map for the projected panels, using a simple regular panel layout.
+          uv_layer=me.uv_layers.active or me.uv_layers.new(name='UVMap')
+          for poly in me.polygons:
+              sid=afid.data[poly.index].value
+              if sid not in (2,3): continue
+              for li in poly.loop_indices:
+                  vid=me.loops[li].vertex_index
+                  local_vid=avid.data[vid].value
+                  uv_layer.data[li].uv=panel_uv[sid][local_vid]
+
+          # Remove temporary provenance attributes after the source-to-joined mapping is built.
+          for name in ['src_obj_id','src_vertex_id','src_face_id','src_material_id']:
+              attr=me.attributes.get(name)
+              if attr: me.attributes.remove(attr)
+          me.update()
+
+          # BMesh bridge construction. Every strip uses existing boundary vertices at both ends.
+          bm=bmesh.new()
+          bm.from_mesh(me)
+          bm.verts.ensure_lookup_table()
+          bm.edges.ensure_lookup_table()
+          world_to_local=joined.matrix_world.inverted()
+          def world_pos(idx):
+              return joined.matrix_world @ me.vertices[idx].co
+          def body_normal_at(p):
+              hit=body_bvh.find_nearest(body_inv @ p)
+              if not hit or hit[0] is None: return Vector((0,0,1))
+              n=body.matrix_world.to_3x3() @ hit[1]
+              if n.length>1e-8: n.normalize()
+              return n
+          def project_bridge_point(p):
+              hit=body_bvh.find_nearest(body_inv @ p)
+              if not hit or hit[0] is None: raise RuntimeError('Bridge point missed body surface')
+              hp=body.matrix_world @ hit[0]
+              n=body.matrix_world.to_3x3() @ hit[1]
+              if n.length>1e-8: n.normalize()
+              return hp+n*0.002, (hp-p).length
+
+          bridge_vertex_refs=[]
+          bridge_faces=[]
+          seam_records=[]
+          def add_bridge(label,seq_a,seq_b,steps=2):
+              if len(seq_a)!=6 or len(seq_b)!=6: raise RuntimeError('Bridge edges must each contain 6 vertices: '+label)
+              refs_a=[bm.verts[i] for i in seq_a]
+              refs_b=[bm.verts[i] for i in seq_b]
+              pts_a=[joined.matrix_world @ v.co for v in refs_a]
+              pts_b=[joined.matrix_world @ v.co for v in refs_b]
+              rows=[refs_a]
+              uv_rows=[]
+              for r in range(steps+2):
+                  uv_rows.append([Vector((i/5.0,r/(steps+1.0))) for i in range(6)])
+              projection_dist=[]
+              for s in range(1,steps+1):
+                  t=s/(steps+1.0); row=[]
+                  for i in range(6):
+                      raw=pts_a[i].lerp(pts_b[i],t)
+                      projected,dist=project_bridge_point(raw)
+                      projection_dist.append(dist)
+                      v=bm.verts.new(world_to_local @ projected)
+                      row.append(v); bridge_vertex_refs.append(v)
+                  rows.append(row)
+              rows.append(refs_b)
+              for r in range(len(rows)-1):
+                  for i in range(5):
+                      vs=[rows[r][i],rows[r][i+1],rows[r+1][i+1],rows[r+1][i]]
+                      face=bm.faces.new(vs)
+                      face.material_index=stock_mat_idx
+                      face.smooth=True
+                      face.normal_update()
+                      center=sum((joined.matrix_world @ v.co for v in vs),Vector())/4.0
+                      n=body_normal_at(center)
+                      fn=joined.matrix_world.to_3x3() @ face.normal
+                      if fn.dot(n)<0: face.normal_flip()
+                      # Simple continuous rectangular UVs for this connector strip.
+                      for loop in face.loops:
+                          vi=vs.index(loop.vert)
+                          uv_by_vert={rows[r][i]:uv_rows[r][i],rows[r][i+1]:uv_rows[r][i+1],
+                                      rows[r+1][i+1]:uv_rows[r+1][i+1],rows[r+1][i]:uv_rows[r+1][i]}
+                          loop[uv_layer.data[0].__class__] if False else None
+                      bridge_faces.append(face)
+              seam_records.append({'label':label,'a':seq_a,'b':seq_b,'max_projection_distance':max(projection_dist or [0.0])})
+              print('BRIDGE_ADDED',label,'max_projection',max(projection_dist or [0.0]),flush=True)
+
+          # BMesh UV layer is separate from Mesh UV data.
+          bm_uv=bm.loops.layers.uv.active
+          if bm_uv is None: bm_uv=bm.loops.layers.uv.new('UVMap')
+          # The panel and target edge UVs remain from their original faces; bridge faces use a simple grid UV.
+          # Re-assign each newly-created face's UV coordinates after creation.
+          def assign_bridge_uvs():
+              for face in bridge_faces:
+                  # Recover a stable local rectangle from the bridge face's vertex coordinates.
+                  for loop in face.loops:
+                      co=joined.matrix_world @ loop.vert.co
+                      loop[bm_uv].uv=Vector(((co.y+0.11)/0.23,(co.z+0.01)/0.10))
+          # The edge indices are based on the original 6x6 grid topology.
+          panel_edges={
+              'top':[0,8,9,10,11,1],
+              'bottom':[2,19,18,17,16,3],
+              'front':[0,7,6,5,4,2],
+              'back':[1,12,13,14,15,3]
+          }
+          def best_window(edge_pts,target_pts,closed):
+              n=len(target_pts); k=len(edge_pts); best=None
+              starts=range(n if closed else n-k+1)
+              for start in starts:
+                  inds=[(start+j)%n for j in range(k)]
+                  cand=[target_pts[j] for j in inds]
+                  for rev in [False,True]:
+                      arr=cand[::-1] if rev else cand
+                      ds=[(edge_pts[i]-arr[i]).length for i in range(k)]
+                      score=sum(x*x for x in ds)
+                      if best is None or score<best[0]:
+                          best=(score,inds[::-1] if rev else inds,ds)
+              return best
+          def pair_edges(a_pts,b_pts):
+              best=None
+              for rev in [False,True]:
+                  arr=b_pts[::-1] if rev else b_pts
+                  ds=[(a_pts[i]-arr[i]).length for i in range(6)]
+                  score=sum(x*x for x in ds)
+                  if best is None or score<best[0]: best=(score,list(range(6))[::-1] if rev else list(range(6)),ds)
+              return best
+
+          sid_stock=src_ids[stocking.name]; sid_sole=src_ids[sole.name]
+          sid_a=src_ids[heel_a.name]; sid_b=src_ids[heel_b.name]
+          stock_loop_ids=stock_path['indices']
+          stock_pts=[Vector(p) for p in stock_path['world']]
+          sole_loop_ids=sole_loop['indices']
+          sole_pts=[Vector(p) for p in sole_loop['world']]
+          def global_ids(sid,local_ids): return [vmap[(sid,i)] for i in local_ids]
+          def source_pts(ob,local_ids): return [ob.matrix_world @ ob.data.vertices[i].co for i in local_ids]
+
+          # Connect both panel upper edges to the existing stocking foot boundary.
+          for ob,sid in [(heel_a,sid_a),(heel_b,sid_b)]:
+              edge=panel_edges['top']; pts=source_pts(ob,edge)
+              match=best_window(pts,stock_pts,False)
+              if max(match[2])>0.025: raise RuntimeError('Heel-to-stocking seam gap too large: '+ob.name)
+              target_local=[stock_loop_ids[i] for i in match[1]]
+              add_bridge(ob.name+'_TO_STOCKING',global_ids(sid,edge),global_ids(sid_stock,target_local),steps=2)
+
+          # Connect both lower panel edges to separate arcs of the sole boundary.
+          used_sole=set()
+          for ob,sid in [(heel_a,sid_a),(heel_b,sid_b)]:
+              edge=panel_edges['bottom']; pts=source_pts(ob,edge)
+              match=best_window(pts,sole_pts,True)
+              target_local=[sole_loop_ids[i] for i in match[1]]
+              if used_sole.intersection(target_local): raise RuntimeError('Sole seam arcs overlap')
+              used_sole.update(target_local)
+              if max(match[2])>0.045: raise RuntimeError('Heel-to-sole seam gap too large: '+ob.name)
+              add_bridge(ob.name+'_TO_SOLE',global_ids(sid,edge),global_ids(sid_sole,target_local),steps=2)
+
+          # Join the two side panels around the front and rear of the heel.
+          for edge_name in ['front','back']:
+              ids_a=panel_edges[edge_name]
+              ids_b=panel_edges[edge_name]
+              pts_a=source_pts(heel_a,ids_a); pts_b=source_pts(heel_b,ids_b)
+              match=pair_edges(pts_a,pts_b)
+              seq_b=[ids_b[i] for i in match[1]]
+              add_bridge('HEEL_WRAP_'+edge_name.upper(),global_ids(sid_a,ids_a),global_ids(sid_b,seq_b),steps=2)
+
+          # Direct toe-ring-side connection: sole toe arc to the first six vertices of the stocking path.
+          toe_path_local=stock_loop_ids[:6]
+          toe_path_pts=stock_pts[:6]
+          toe_match=best_window(toe_path_pts,sole_pts,True)
+          toe_sole_local=[sole_loop_ids[i] for i in toe_match[1]]
+          if used_sole.intersection(toe_sole_local): raise RuntimeError('Toe and heel sole seam arcs overlap')
+          add_bridge('SOLE_TO_TOE_RING_PATH',global_ids(sid_stock,toe_path_local),global_ids(sid_sole,toe_sole_local),steps=2)
+
+          assign_bridge_uvs()
+          bm.normal_update()
+          bm.verts.ensure_lookup_table()
+          bridge_indices=[v.index for v in bridge_vertex_refs]
+          bm.to_mesh(me)
+          bm.free()
+          me.update()
+
+          # Restore per-source vertex groups for easy selection inside the combined object.
+          for sid,name in source_names.items():
+              group=joined.vertex_groups.new(name=name+'_SOURCE')
+              ids=[vmap[(sid,i)] for i in range(original_counts[sid])]
+              if ids: group.add(ids,1.0,'REPLACE')
+          bridge_group=joined.vertex_groups.new(name='Bridge_Surfaces')
+          if bridge_indices: bridge_group.add(bridge_indices,1.0,'REPLACE')
+
+          # Validate seam edge usage and component connectivity to the toe-ring material.
+          edge_uses=defaultdict(int)
+          for poly in me.polygons:
+              vs=list(poly.vertices)
+              for i in range(len(vs)):
+                  edge_uses[tuple(sorted((vs[i],vs[(i+1)%len(vs)])))]+=1
+          seam_checks=[]
+          for rec in seam_records:
+              counts=[]
+              for seq in [rec['a'],rec['b']]:
+                  counts.extend(edge_uses[tuple(sorted((seq[i],seq[i+1])))] for i in range(5))
+              seam_checks.append({'label':rec['label'],'edge_use_counts':counts,'all_welded':all(c==2 for c in counts)})
+          if not all(x['all_welded'] for x in seam_checks):
+              raise RuntimeError('At least one intended seam is not welded: '+str(seam_checks))
+
+          parent=list(range(len(me.vertices)))
+          def find(x):
+              while parent[x]!=x:
+                  parent[x]=parent[parent[x]]; x=parent[x]
+              return x
+          def union(a,b):
+              ra,rb=find(a),find(b)
+              if ra!=rb: parent[rb]=ra
+          for e in me.edges: union(e.vertices[0],e.vertices[1])
+          ring_local=set()
+          for p in stocking.data.polygons:
+              if p.material_index==0:
+                  ring_local.update(p.vertices)
+          ring_roots={find(vmap[(sid_stock,i)]) for i in ring_local}
+          connected={}
+          for sid,name in source_names.items():
+              roots={find(vmap[(sid,i)]) for i in range(original_counts[sid])}
+              connected[name]={'shares_toe_ring_component':bool(roots & ring_roots),'component_count':len(roots)}
+          if not all(connected[name]['shares_toe_ring_component'] for name in [sole.name,heel_a.name,heel_b.name]):
+              raise RuntimeError('A custom cloth component is not connected to the toe-ring component: '+str(connected))
+
+          zero_area=sum(1 for p in me.polygons if p.area<1e-10)
+          validation={
+            'blender':bpy.app.version_string,
+            'vertices':len(me.vertices),'edges':len(me.edges),'faces':len(me.polygons),
+            'bridge_faces':len(bridge_faces),'bridge_vertices':len(bridge_indices),
+            'boundary_edges':sum(1 for c in edge_uses.values() if c==1),
+            'nonmanifold_edges':sum(1 for c in edge_uses.values() if c>2),
+            'zero_area_faces':zero_area,
+            'seams':seam_checks,'source_connectivity':connected,
+            'projection':projection
+          }
+          if zero_area: raise RuntimeError('Zero-area faces found')
+          if validation['nonmanifold_edges']: raise RuntimeError('Non-manifold edges found')
+          with open('work/validation.json','w') as f: json.dump(validation,f,indent=2)
+          print('VALIDATION_COMPLETE',json.dumps(validation),flush=True)
+
+          # Hide backups in the final scene; the joined mesh keeps original UVs and materials.
+          for ob in backup.objects:
+              ob.hide_render=True; ob.hide_viewport=True
+              try: ob.hide_set(True)
+              except: pass
+          joined.select_set(True)
+          bpy.context.view_layer.objects.active=joined
+
+          # Render diagnostic views with the original body visible.
+          for ob in bpy.data.objects:
+              if ob.name.startswith('SOURCE_BACKUP') or ob.name.endswith('_SOURCE_BACKUP'):
+                  ob.hide_render=True
+          scene.render.engine='BLENDER_WORKBENCH'
+          scene.display.shading.light='STUDIO'; scene.display.shading.color_type='MATERIAL'
+          scene.display.shading.show_shadows=True; scene.display.shading.show_cavity=True
+          scene.display.shading.cavity_type='BOTH'; scene.display.shading.background_type='WORLD'
+          scene.render.resolution_x=1200; scene.render.resolution_y=1000; scene.render.resolution_percentage=100
+          scene.render.image_settings.file_format='PNG'; scene.world.color=(0.055,0.055,0.055)
+          target=Vector((0.11,0.02,0.065))
+          cd=bpy.data.cameras.new('ConnectedPreviewCamera'); cam=bpy.data.objects.new('ConnectedPreviewCamera',cd)
+          scene.collection.objects.link(cam); scene.camera=cam; cd.type='ORTHO'
+          keep={'femalecustom','V Stockings Plain.001','V Stockings Plain'}
+          for ob in bpy.data.objects:
+              if ob.type=='MESH' and ob.name not in keep and not ob.name.endswith('_SOURCE_BACKUP'): ob.hide_render=True
+          def render_view(name,offset,scale):
+              cam.location=target+Vector(offset); cam.rotation_euler=(target-cam.location).to_track_quat('-Z','Y').to_euler()
+              cd.ortho_scale=scale; scene.render.filepath='work/'+name+'.png'
+              bpy.ops.render.render(write_still=True)
+              if not os.path.exists(scene.render.filepath) or os.path.getsize(scene.render.filepath)<1000:
+                  raise RuntimeError('Missing preview render '+name)
+          render_view('connected_oblique',(0.38,-0.48,0.32),0.42)
+          render_view('connected_side',(0.52,0.0,0.08),0.36)
+          render_view('connected_bottom',(0,0,-0.5),0.38)
+          render_view('connected_top',(0,0,0.55),0.38)
+
+          bpy.ops.wm.save_as_mainfile(filepath='work/V_Stockings_Plain_heel_connected.blend')
+          print('CONNECTED_BLEND_SAVED',flush=True)
+          PY
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/connect.py 2>&1 | tee work/connect.log
+      - name: Upload connected model and validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: V-stockings-heel-connected
+          path: |
+            work/V_Stockings_Plain_heel_connected.blend
+            work/validation.json
+            work/connect.log
+            work/connected_*.png
+          if-no-files-found: error
+          retention-days: 7
