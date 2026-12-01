@@ -177,18 +177,25 @@ jobs:
                       members.append(v.index)
               if len(members)!=original_counts[sid]:
                   raise RuntimeError('Source vertex group count mismatch for '+name+': '+str(len(members)))
-              tree=KDTree(len(members))
-              for idx in members:
-                  tree.insert(joined.matrix_world @ me.vertices[idx].co,idx)
-              tree.balance()
+              members=sorted(members)
               coords=source_world_coords[name]
-              used=set()
-              for local_id,p in enumerate(coords):
-                  co,idx,dist=tree.find(Vector(p))
-                  if dist>1e-5 or idx in used:
-                      raise RuntimeError('Could not map source vertex exactly for '+name+' vertex '+str(local_id)+' distance '+str(dist))
-                  used.add(idx)
-                  vmap[(sid,local_id)]=idx
+              direct_errors=[(joined.matrix_world @ me.vertices[members[i]].co-Vector(coords[i])).length for i in range(len(coords))]
+              if max(direct_errors or [0.0])<1e-5:
+                  for local_id,idx in enumerate(members):
+                      vmap[(sid,local_id)]=idx
+              else:
+                  # Fallback for a non-contiguous join order; buckets preserve duplicate-position vertices.
+                  buckets=defaultdict(list)
+                  for idx in members:
+                      p=joined.matrix_world @ me.vertices[idx].co
+                      key=tuple(round(float(x),6) for x in p)
+                      buckets[key].append(idx)
+                  for local_id,p in enumerate(coords):
+                      key=tuple(round(float(x),6) for x in p)
+                      candidates=buckets.get(key,[])
+                      if not candidates:
+                          raise RuntimeError('Could not map source vertex exactly for '+name+' vertex '+str(local_id))
+                      vmap[(sid,local_id)]=candidates.pop(0)
               group.name=name+'_SOURCE'
 
           # Ensure original materials survived the join and resolve their new slot indices.
