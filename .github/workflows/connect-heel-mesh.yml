@@ -551,6 +551,9 @@ jobs:
           test -s work/V_Stockings_Plain_heel_connected.blend
           test -s work/validation.json
           test $(find work -maxdepth 1 -name 'connected_*.png' -type f | wc -l) -eq 4
+      - name: Reopen saved Blender project and verify
+        run: |
+          ./blender-5.3.0-linux-x64/blender -b work/V_Stockings_Plain_heel_connected.blend --python-expr "import bpy; o=bpy.data.objects.get('V Stockings Plain.001'); assert o and o.type=='MESH'; assert bpy.data.collections.get('SOURCE_BACKUPS_HIDDEN'); print('REOPEN_OK',len(o.data.vertices),len(o.data.polygons))"
       - name: Upload connected model and validation
         uses: actions/upload-artifact@v4
         with:
