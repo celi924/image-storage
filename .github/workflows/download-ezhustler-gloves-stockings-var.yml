@@ -151,6 +151,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ezhustler-asset-inspection
-          path: output/asset-inspection/
+          path: output/mesh-inspection/
           if-no-files-found: error
           retention-days: 7
