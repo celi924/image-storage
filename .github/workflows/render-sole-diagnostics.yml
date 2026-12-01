@@ -10,8 +10,10 @@ jobs:
   render:
     runs-on: ubuntu-latest
     steps:
-      - name: Install Blender 5.3
+      - name: Install Blender and software display
         run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libxkbcommon0
           curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
           tar -xf blender.tar.xz
       - name: Download project
@@ -47,7 +49,6 @@ jobs:
           scene.display.shading.show_shadows=True
           scene.display.shading.show_cavity=True
           scene.display.shading.cavity_type='BOTH'
-          scene.display.shading.show_specular_highlight=True
           scene.display.shading.background_type='WORLD'
           scene.render.resolution_x=1200
           scene.render.resolution_y=1000
@@ -61,7 +62,6 @@ jobs:
           scene.collection.objects.link(cam)
           scene.camera=cam
           cam.data.type='ORTHO'
-          cam.data.ortho_scale=0.38
           def render_view(name,offset,scale=0.38):
               cam.location=target+Vector(offset)
               direction=target-cam.location
@@ -69,13 +69,16 @@ jobs:
               cam.data.ortho_scale=scale
               scene.render.filepath='work/'+name+'.png'
               bpy.ops.render.render(write_still=True)
+              p='work/'+name+'.png'
+              assert os.path.exists(p) and os.path.getsize(p)>1000, 'Render output missing: '+p
           render_view('oblique',(0.38,-0.48,0.32),0.42)
           render_view('top',(0,0,0.55),0.38)
           render_view('outer_side',(0.52,0.0,0.08),0.36)
           render_view('sole_bottom',(0,0,-0.5),0.38)
           print('DIAGNOSTIC_RENDER_COMPLETE',bpy.app.version_string)
           PY
-          ./blender-5.3.0-linux-x64/blender -b --python work/render.py 2>&1 | tee work/render.log
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/render.py 2>&1 | tee work/render.log
+          test $(find work -maxdepth 1 -name '*.png' -type f | wc -l) -eq 4
       - name: Upload diagnostic images
         uses: actions/upload-artifact@v4
         with:
