@@ -235,9 +235,6 @@ jobs:
               pts_a=[joined.matrix_world @ v.co for v in refs_a]
               pts_b=[joined.matrix_world @ v.co for v in refs_b]
               rows=[refs_a]
-              uv_rows=[]
-              for r in range(steps+2):
-                  uv_rows.append([Vector((i/5.0,r/(steps+1.0))) for i in range(6)])
               projection_dist=[]
               for s in range(1,steps+1):
                   t=s/(steps+1.0); row=[]
@@ -305,8 +302,8 @@ jobs:
                   if best is None or score<best[0]: best=(score,list(range(6))[::-1] if rev else list(range(6)),ds)
               return best
 
-          sid_stock=src_ids[stocking.name]; sid_sole=src_ids[sole.name]
-          sid_a=src_ids[heel_a.name]; sid_b=src_ids[heel_b.name]
+          sid_stock=src_ids['V Stockings Plain.001']; sid_sole=src_ids['Left_Sole_Mesh.001']
+          sid_a=src_ids['Heel_Cloth']; sid_b=src_ids['Heel_Cloth.001']
           stock_loop_ids=stock_path['indices']
           stock_pts=[Vector(p) for p in stock_path['world']]
           sole_loop_ids=sole_loop['indices']
@@ -315,29 +312,29 @@ jobs:
           def source_pts(ob_name,local_ids): return [Vector(source_world_coords[ob_name][i]) for i in local_ids]
 
           # Connect both panel upper edges to the existing stocking foot boundary.
-          for ob,sid in [(heel_a,sid_a),(heel_b,sid_b)]:
-              edge=panel_edges['top']; pts=source_pts(ob.name,edge)
+          for ob_name,sid in [('Heel_Cloth',sid_a),('Heel_Cloth.001',sid_b)]:
+              edge=panel_edges['top']; pts=source_pts(ob_name,edge)
               match=best_window(pts,stock_pts,False)
-              if max(match[2])>0.025: raise RuntimeError('Heel-to-stocking seam gap too large: '+ob.name)
+              if max(match[2])>0.025: raise RuntimeError('Heel-to-stocking seam gap too large: '+ob_name)
               target_local=[stock_loop_ids[i] for i in match[1]]
-              add_bridge(ob.name+'_TO_STOCKING',global_ids(sid,edge),global_ids(sid_stock,target_local),steps=2)
+              add_bridge(ob_name+'_TO_STOCKING',global_ids(sid,edge),global_ids(sid_stock,target_local),steps=2)
 
           # Connect both lower panel edges to separate arcs of the sole boundary.
           used_sole=set()
-          for ob,sid in [(heel_a,sid_a),(heel_b,sid_b)]:
-              edge=panel_edges['bottom']; pts=source_pts(ob.name,edge)
+          for ob_name,sid in [('Heel_Cloth',sid_a),('Heel_Cloth.001',sid_b)]:
+              edge=panel_edges['bottom']; pts=source_pts(ob_name,edge)
               match=best_window(pts,sole_pts,True)
               target_local=[sole_loop_ids[i] for i in match[1]]
               if used_sole.intersection(target_local): raise RuntimeError('Sole seam arcs overlap')
               used_sole.update(target_local)
-              if max(match[2])>0.045: raise RuntimeError('Heel-to-sole seam gap too large: '+ob.name)
-              add_bridge(ob.name+'_TO_SOLE',global_ids(sid,edge),global_ids(sid_sole,target_local),steps=2)
+              if max(match[2])>0.045: raise RuntimeError('Heel-to-sole seam gap too large: '+ob_name)
+              add_bridge(ob_name+'_TO_SOLE',global_ids(sid,edge),global_ids(sid_sole,target_local),steps=2)
 
           # Join the two side panels around the front and rear of the heel.
           for edge_name in ['front','back']:
               ids_a=panel_edges[edge_name]
               ids_b=panel_edges[edge_name]
-              pts_a=source_pts(heel_a.name,ids_a); pts_b=source_pts(heel_b.name,ids_b)
+              pts_a=source_pts('Heel_Cloth',ids_a); pts_b=source_pts('Heel_Cloth.001',ids_b)
               match=pair_edges(pts_a,pts_b)
               seq_b=[ids_b[i] for i in match[1]]
               add_bridge('HEEL_WRAP_'+edge_name.upper(),global_ids(sid_a,ids_a),global_ids(sid_b,seq_b),steps=2)
@@ -402,7 +399,7 @@ jobs:
           for sid,name in source_names.items():
               roots={find(vmap[(sid,i)]) for i in range(original_counts[sid])}
               connected[name]={'shares_toe_ring_component':bool(roots & ring_roots),'component_count':len(roots)}
-          if not all(connected[name]['shares_toe_ring_component'] for name in [sole.name,heel_a.name,heel_b.name]):
+          if not all(connected[name]['shares_toe_ring_component'] for name in ['Left_Sole_Mesh.001','Heel_Cloth','Heel_Cloth.001']):
               raise RuntimeError('A custom cloth component is not connected to the toe-ring component: '+str(connected))
 
           zero_area=sum(1 for p in me.polygons if p.area<1e-10)
