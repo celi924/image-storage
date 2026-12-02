@@ -388,10 +388,11 @@ jobs:
           refined_count=0
           for sid in [sid_a,sid_b]:
               panel_set={vmap[(sid,i)] for i in range(original_counts[sid])}
+              panel_indices={bm.verts[idx].index for idx in panel_set}
               boundary_edges={edge for edge,count in original_edge_uses_global.items()
-                              if count==1 and edge[0] in panel_set and edge[1] in panel_set}
+                              if count==1 and edge[0] in panel_indices and edge[1] in panel_indices}
               interior_edges=[e for e in bm.edges
-                              if e.verts[0].index in panel_set and e.verts[1].index in panel_set
+                              if e.verts[0].index in panel_indices and e.verts[1].index in panel_indices
                               and tuple(sorted((e.verts[0].index,e.verts[1].index))) not in boundary_edges]
               if interior_edges:
                   result=bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=1,
