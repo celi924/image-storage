@@ -380,22 +380,43 @@ jobs:
           if used_sole.intersection(toe_sole_local): raise RuntimeError('Toe and heel sole seam arcs overlap')
           add_bridge('SOLE_TO_TOE_RING_PATH',global_ids(sid_stock,toe_path_local),global_ids(sid_sole,toe_sole_local),steps=4)
 
-          # Fair the existing panel interiors and bridge rows without subdivision.
-          # Subdivision of the joined BMesh caused excessive vertex growth on this source.
-          bm.verts.ensure_lookup_table()
-          panel_interior=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
+          # Add one controlled subdivision level to the two heel panels only.
+          # Use BMesh's explicit geom_inner return, never a set-difference over BM elements.
+          bm.verts.ensure_lookup_table(); bm.edges.ensure_lookup_table()
           smooth_refs=list(bridge_vertex_refs)
+          panel_interior=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
+          refined_count=0
           for sid in [sid_a,sid_b]:
+              panel_set={vmap[(sid,i)] for i in range(original_counts[sid])}
+              boundary_edges={edge for edge,count in original_edge_uses_global.items()
+                              if count==1 and edge[0] in panel_set and edge[1] in panel_set}
+              interior_edges=[e for e in bm.edges
+                              if e.verts[0].index in panel_set and e.verts[1].index in panel_set
+                              and tuple(sorted((e.verts[0].index,e.verts[1].index))) not in boundary_edges]
+              if interior_edges:
+                  result=bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=1,
+                                                   use_grid_fill=False)
+                  new_inner=[ele for ele in result.get('geom_inner',[])
+                             if isinstance(ele,bmesh.types.BMVert) and ele.is_valid]
+                  refined_count+=len(new_inner)
+                  for v in new_inner:
+                      p=joined.matrix_world @ v.co
+                      projected,_=project_bridge_point(p)
+                      v.co=world_to_local @ projected
+                      smooth_refs.append(v)
               smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior
                                  if bm.verts[vmap[(sid,i)]].is_valid)
-          # De-duplicate by BMesh element identity before calling smooth_vert.
+          # De-duplicate by stable BMesh element identity.
           smooth_refs=list(dict.fromkeys(v for v in smooth_refs if v.is_valid))
-          print('PANEL_FAIRING',{'unique_vertices':len(smooth_refs),
-                                'bridge_vertices':len(bridge_vertex_refs)},flush=True)
-          for _ in range(5):
+          print('PANEL_SUBDIVISION',{'new_inner_vertices':refined_count,
+                                     'unique_smoothing_vertices':len(smooth_refs)},flush=True)
+          if refined_count>300:
+              raise RuntimeError('Unexpectedly high panel subdivision count: '+str(refined_count))
+          # Smooth panel interiors and bridge rows; keep all seam vertices fixed.
+          for _ in range(6):
               smooth_refs=[v for v in smooth_refs if v.is_valid]
               smooth_refs=list(dict.fromkeys(smooth_refs))
-              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.22,
+              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.24,
                                     use_axis_x=True,use_axis_y=True,use_axis_z=True)
               for v in smooth_refs:
                   p=joined.matrix_world @ v.co
