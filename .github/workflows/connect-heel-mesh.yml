@@ -278,6 +278,7 @@ jobs:
                       projected,dist=project_bridge_point(raw)
                       projection_dist.append(dist)
                       v=bm.verts.new(world_to_local @ projected)
+                      v[bridge_tag_layer]=1
                       row.append(v); bridge_vertex_refs.append(v)
                   rows.append(row)
               rows.append(refs_b)
@@ -398,7 +399,7 @@ jobs:
                               if e.verts[0].index in panel_indices and e.verts[1].index in panel_indices
                               and tuple(sorted((e.verts[0].index,e.verts[1].index))) not in boundary_edges]
               if interior_edges:
-                  result=bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=1,
+                  result=bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=2,
                                                    use_grid_fill=False)
                   new_inner=[ele for ele in result.get('geom_inner',[])
                              if isinstance(ele,bmesh.types.BMVert) and ele.is_valid]
@@ -419,10 +420,10 @@ jobs:
           if refined_count>300:
               raise RuntimeError('Unexpectedly high panel subdivision count: '+str(refined_count))
           # Smooth panel interiors and bridge rows; keep all seam vertices fixed.
-          for _ in range(6):
+          for _ in range(12):
               smooth_refs=[v for v in smooth_refs if v.is_valid]
               smooth_refs=list(dict.fromkeys(smooth_refs))
-              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.24,
+              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.32,
                                     use_axis_x=True,use_axis_y=True,use_axis_z=True)
               for v in smooth_refs:
                   p=joined.matrix_world @ v.co
