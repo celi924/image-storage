@@ -380,16 +380,38 @@ jobs:
           if used_sole.intersection(toe_sole_local): raise RuntimeError('Toe and heel sole seam arcs overlap')
           add_bridge('SOLE_TO_TOE_RING_PATH',global_ids(sid_stock,toe_path_local),global_ids(sid_sole,toe_sole_local),steps=4)
 
+          # Refine each heel panel's interior without splitting its welded perimeter.
+          # This adds surface resolution where the planar 6x6 panels were visibly faceted.
+          bm.verts.ensure_lookup_table(); bm.edges.ensure_lookup_table()
+          refined_panel_verts=[]
+          for sid in [sid_a,sid_b]:
+              panel_set={vmap[(sid,i)] for i in range(original_counts[sid])}
+              panel_boundary_edges={edge for edge,count in original_edge_uses_global.items()
+                                    if count==1 and edge[0] in panel_set and edge[1] in panel_set}
+              interior_edges=[e for e in bm.edges
+                              if e.verts[0].index in panel_set and e.verts[1].index in panel_set
+                              and tuple(sorted((e.verts[0].index,e.verts[1].index))) not in panel_boundary_edges]
+              before=set(bm.verts)
+              if interior_edges:
+                  bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=2,use_grid_fill=True)
+              added=list(set(bm.verts)-before)
+              for v in added:
+                  p=joined.matrix_world @ v.co
+                  projected,_=project_bridge_point(p)
+                  v.co=world_to_local @ projected
+              refined_panel_verts.extend(added)
+              print('PANEL_REFINED',source_names[sid],'interior_edges',len(interior_edges),'new_vertices',len(added),flush=True)
+
           # Smooth only the interior of the two panels and the new bridge rows; keep all seam vertices fixed.
           bm.verts.ensure_lookup_table()
-          smooth_refs=list(bridge_vertex_refs)
+          smooth_refs=list(bridge_vertex_refs)+refined_panel_verts
           panel_interior=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
           for sid in [sid_a,sid_b]:
               smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior)
           # Increased local fairing on new heel panels and bridge interiors only.
           # Original stocking and sole vertices, including welded seam vertices, stay fixed.
-          for _ in range(6):
-              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.35,
+          for _ in range(4):
+              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.25,
                                     use_axis_x=True,use_axis_y=True,use_axis_z=True)
               for v in smooth_refs:
                   p=joined.matrix_world @ v.co
