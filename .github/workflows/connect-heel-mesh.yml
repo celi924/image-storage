@@ -257,6 +257,8 @@ jobs:
               if n.length>1e-8: n.normalize()
               return hp+n*0.002, (hp-p).length
 
+          bridge_tag_layer=bm.verts.layers.int.new('bridge_tag')
+          bridge_face_tag_layer=bm.faces.layers.int.new('bridge_face_tag')
           bridge_vertex_refs=[]
           bridge_faces=[]
           seam_records=[]
@@ -283,6 +285,7 @@ jobs:
                   for i in range(5):
                       vs=[rows[r][i],rows[r][i+1],rows[r+1][i+1],rows[r+1][i]]
                       face=bm.faces.new(vs)
+                      face[bridge_face_tag_layer]=1
                       face.material_index=stock_mat_idx
                       face.smooth=True
                       face.normal_update()
@@ -429,9 +432,9 @@ jobs:
           assign_bridge_uvs()
           bm.normal_update()
           bm.verts.ensure_lookup_table()
-          bridge_indices=[v.index for v in bridge_vertex_refs]
+          bridge_indices=[v.index for v in bm.verts if v.is_valid and v[bridge_tag_layer]==1]
           bm.faces.ensure_lookup_table()
-          bridge_face_indices=[f.index for f in bridge_faces]
+          bridge_face_indices=[f.index for f in bm.faces if f.is_valid and f[bridge_face_tag_layer]==1]
           bridge_face_areas=[f.calc_area() for f in bridge_faces]
           bm.to_mesh(me)
           bm.free()
