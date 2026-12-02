@@ -386,8 +386,10 @@ jobs:
           panel_interior=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
           for sid in [sid_a,sid_b]:
               smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior)
-          for _ in range(2):
-              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.25,
+          # Increased local fairing on new heel panels and bridge interiors only.
+          # Original stocking and sole vertices, including welded seam vertices, stay fixed.
+          for _ in range(6):
+              bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.35,
                                     use_axis_x=True,use_axis_y=True,use_axis_z=True)
               for v in smooth_refs:
                   p=joined.matrix_world @ v.co
