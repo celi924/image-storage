@@ -405,6 +405,8 @@ jobs:
                       projected,_=project_bridge_point(p)
                       v.co=world_to_local @ projected
                       smooth_refs.append(v)
+                  # Subdivision invalidates BMesh sequence lookup tables.
+                  bm.verts.ensure_lookup_table()
               smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior
                                  if bm.verts[vmap[(sid,i)]].is_valid)
           # De-duplicate by stable BMesh element identity.
