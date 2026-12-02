@@ -305,11 +305,12 @@ jobs:
           # The panel and target edge UVs remain from their original faces; bridge faces use a simple grid UV.
           # Re-assign each newly-created face's UV coordinates after creation.
           def assign_bridge_uvs():
-              for face in bridge_faces:
-                  # Recover a stable local rectangle from the bridge face's vertex coordinates.
-                  for loop in face.loops:
-                      co=joined.matrix_world @ loop.vert.co
-                      loop[bm_uv].uv=Vector(((co.y+0.11)/0.23,(co.z+0.01)/0.10))
+              # Subdivision invalidates stored BMFace references; recover bridge faces by their persistent tag.
+              for face in bm.faces:
+                  if face.is_valid and face[bridge_face_tag_layer]==1:
+                      for loop in face.loops:
+                          co=joined.matrix_world @ loop.vert.co
+                          loop[bm_uv].uv=Vector(((co.y+0.11)/0.23,(co.z+0.01)/0.10))
           # The edge indices are based on the original 6x6 grid topology.
           panel_edges={
               'top':[0,8,9,10,11,1],
@@ -444,7 +445,7 @@ jobs:
           bm.faces.ensure_lookup_table()
           bridge_face_indices=[f.index for f in bm.faces if f.is_valid and f[bridge_face_tag_layer]==1]
           panel_face_indices={sid:[f.index for f in bm.faces if f.is_valid and f[panel_face_tag]==sid] for sid in [sid_a,sid_b]}
-          bridge_face_areas=[f.calc_area() for f in bridge_faces]
+          bridge_face_areas=[f.calc_area() for f in bm.faces if f.is_valid and f[bridge_face_tag_layer]==1]
           bm.to_mesh(me)
           bm.free()
           me.update()
