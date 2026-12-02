@@ -393,7 +393,7 @@ jobs:
                               and tuple(sorted((e.verts[0].index,e.verts[1].index))) not in panel_boundary_edges]
               before=set(bm.verts)
               if interior_edges:
-                  bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=2,use_grid_fill=True)
+                  bmesh.ops.subdivide_edges(bm,edges=interior_edges,cuts=1,use_grid_fill=False)
               added=list(set(bm.verts)-before)
               for v in added:
                   p=joined.matrix_world @ v.co
@@ -404,13 +404,14 @@ jobs:
 
           # Smooth only the interior of the two panels and the new bridge rows; keep all seam vertices fixed.
           bm.verts.ensure_lookup_table()
-          smooth_refs=list(bridge_vertex_refs)+refined_panel_verts
+          smooth_refs=[v for v in (list(bridge_vertex_refs)+refined_panel_verts) if v.is_valid]
           panel_interior=[20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35]
           for sid in [sid_a,sid_b]:
-              smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior)
+              smooth_refs.extend(bm.verts[vmap[(sid,i)]] for i in panel_interior if bm.verts[vmap[(sid,i)]].is_valid)
           # Increased local fairing on new heel panels and bridge interiors only.
           # Original stocking and sole vertices, including welded seam vertices, stay fixed.
           for _ in range(4):
+              smooth_refs=[v for v in smooth_refs if v.is_valid]
               bmesh.ops.smooth_vert(bm,verts=smooth_refs,factor=0.25,
                                     use_axis_x=True,use_axis_y=True,use_axis_z=True)
               for v in smooth_refs:
