@@ -1,4 +1,4 @@
-name: Project heel cloth panels to foot surface
+name: Build heel panels from body surface correspondence
 on:
   workflow_dispatch:
   push:
@@ -70,13 +70,10 @@ jobs:
                   hit=bvh.find_nearest(body_inv @ p)
                   if not hit or hit[0] is None: raise RuntimeError('No body hit for '+name)
                   hp=body.matrix_world @ hit[0]
-                  direction=p-hp
-                  dist=direction.length
-                  if dist<1e-7:
-                      direction=body.matrix_world.to_3x3() @ hit[1]
-                  else: direction.normalize()
-                  # Keep a small clearance outside the body surface.
-                  newp=hp+direction*0.002
+                  # Place the panel vertex directly on the body surface,
+                  # offset along the actual body surface normal.
+                  normal=(body.matrix_world.to_3x3() @ hit[1]).normalized()
+                  newp=hp+normal*0.001
                   v.co=inv @ newp
                   ds.append(dist)
               ob.data.update()
