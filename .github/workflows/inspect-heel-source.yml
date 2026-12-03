@@ -52,11 +52,23 @@ jobs:
               degrees=defaultdict(int)
               for v,ns in adj.items(): degrees[len(ns)]+=1
               distances=[]
+              nearest_body_points=[]
               if ob.name.startswith('Heel_Cloth'):
-                  for p in world:
+                  for vi,p in enumerate(world):
                       hit=bvh.find_nearest(body_inv @ p)
                       if hit and hit[0] is not None:
-                          distances.append((body.matrix_world @ hit[0]-p).length)
+                          hp=body.matrix_world @ hit[0]
+                          normal=(body.matrix_world.to_3x3() @ hit[1]).normalized()
+                          dist=(hp-p).length
+                          distances.append(dist)
+                          nearest_body_points.append({
+                            'vertex_index':vi,
+                            'panel_world':[round(float(x),6) for x in p],
+                            'body_surface_world':[round(float(x),6) for x in hp],
+                            'body_normal_world':[round(float(x),6) for x in normal],
+                            'distance':round(float(dist),6),
+                            'body_face_index':int(hit[2])
+                          })
               mats=[m.name if m else None for m in me.materials]
               samples=[]
               if ob.name.startswith('Heel_Cloth'):
@@ -73,6 +85,7 @@ jobs:
                 'nearest_body_distance':({
                   'min':min(distances),'median':sorted(distances)[len(distances)//2],
                   'max':max(distances)} if distances else None),
+                'nearest_body_points':nearest_body_points,
                 'sample_world_vertices':samples
               }
 
