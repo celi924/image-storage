@@ -1,0 +1,90 @@
+name: Inspect heel source geometry
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/inspect-heel-source.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1-mesa-dri libxkbcommon0
+          curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+      - name: Download original project
+        run: |
+          mkdir -p work
+          curl -L --fail --retry 3 -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+      - name: Inspect original mesh geometry
+        run: |
+          cat > work/inspect.py <<'PY'
+          import bpy, json, math
+          from collections import defaultdict
+          from mathutils import Vector
+          from mathutils.bvhtree import BVHTree
+
+          bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          deps=bpy.context.evaluated_depsgraph_get()
+          body=bpy.data.objects['femalecustom']
+          names=['V Stockings Plain.001','Left_Sole_Mesh.001','Heel_Cloth','Heel_Cloth.001']
+          bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
+          body_inv=body.matrix_world.inverted()
+
+          def stats(ob):
+              me=ob.data
+              world=[ob.matrix_world @ v.co for v in me.vertices]
+              mins=[min(p[i] for p in world) for i in range(3)]
+              maxs=[max(p[i] for p in world) for i in range(3)]
+              edge_use=defaultdict(int)
+              for poly in me.polygons:
+                  vs=list(poly.vertices)
+                  for i in range(len(vs)):
+                      edge_use[tuple(sorted((vs[i],vs[(i+1)%len(vs)])))]+=1
+              boundary=[e for e,n in edge_use.items() if n==1]
+              adj=defaultdict(set)
+              for a,b in boundary:
+                  adj[a].add(b); adj[b].add(a)
+              degrees=defaultdict(int)
+              for v,ns in adj.items(): degrees[len(ns)]+=1
+              distances=[]
+              if ob.name.startswith('Heel_Cloth'):
+                  for p in world:
+                      hit=bvh.find_nearest(body_inv @ p)
+                      if hit and hit[0] is not None:
+                          distances.append((body.matrix_world @ hit[0]-p).length)
+              mats=[m.name if m else None for m in me.materials]
+              samples=[]
+              if ob.name.startswith('Heel_Cloth'):
+                  for i in range(0,len(world),max(1,len(world)//16)):
+                      p=world[i]
+                      samples.append({'index':i,'world':[round(float(x),6) for x in p]})
+              return {
+                'name':ob.name,'type':ob.type,'vertices':len(me.vertices),'edges':len(me.edges),
+                'faces':len(me.polygons),'materials':mats,
+                'world_bounds_min':[round(float(x),6) for x in mins],
+                'world_bounds_max':[round(float(x),6) for x in maxs],
+                'boundary_edges':len(boundary),'boundary_vertex_degree_counts':dict(degrees),
+                'boundary_components_estimate':len([v for v in adj if len(adj[v])==1])//2,
+                'nearest_body_distance':({
+                  'min':min(distances),'median':sorted(distances)[len(distances)//2],
+                  'max':max(distances)} if distances else None),
+                'sample_world_vertices':samples
+              }
+
+          result={'body':stats(body),'objects':[stats(bpy.data.objects[n]) for n in names]}
+          with open('work/source_geometry.json','w') as f: json.dump(result,f,indent=2)
+          print(json.dumps(result,indent=2),flush=True)
+          PY
+          ./blender-5.3.0-linux-x64/blender -b --python work/inspect.py | tee work/inspect.log
+      - name: Upload inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: heel-source-geometry
+          path: |
+            work/source_geometry.json
+            work/inspect.log
