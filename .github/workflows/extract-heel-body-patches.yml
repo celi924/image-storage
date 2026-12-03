@@ -54,61 +54,18 @@ jobs:
                       hits.append(body.matrix_world @ h[0])
                       hit_normals.append((body.matrix_world.to_3x3() @ h[1]).normalized())
               if len(hits)<10: raise RuntimeError('Too few body correspondences: '+name)
-              # Use the old panel only as a 2-D region guide. The new patch topology
-              # still comes from the body's own faces, not from the panel.
-              n=sum(hit_normals, Vector()).normalized()
-              u=(source[-1]-source[0])
-              u=(u-n*u.dot(n)).normalized()
-              if u.length<1e-6: u=(source[1]-source[0]).normalized()
-              v=n.cross(u).normalized()
-              origin=sum(hits, Vector())/len(hits)
-              def uv(p):
-                  d=p-origin
-                  return (d.dot(u), d.dot(v))
-              pts=[uv(h) for h in hits]
-              # Use the actual outer boundary of the placed guide panel instead of a convex hull.
-              # This preserves concavities and avoids expanding the patch across the foot side.
-              edge_faces=defaultdict(int)
-              for poly in panel.data.polygons:
-                  ids=list(poly.vertices)
-                  for k in range(len(ids)):
-                      edge_faces[tuple(sorted((ids[k],ids[(k+1)%len(ids)])))]+=1
-              boundary_edges=[e for e,count in edge_faces.items() if count==1]
-              adj=defaultdict(set)
-              for a,b in boundary_edges:
-                  adj[a].add(b); adj[b].add(a)
-              loops=[]; unused={tuple(sorted(e)) for e in boundary_edges}
-              while unused:
-                  edge=next(iter(unused)); start,cur=edge
-                  loop=[start,cur]; unused.remove(edge); prev=start
-                  while cur!=start:
-                      candidates=[n for n in adj[cur] if n!=prev and tuple(sorted((cur,n))) in unused]
-                      if not candidates: break
-                      nxt=candidates[0]
-                      unused.remove(tuple(sorted((cur,nxt))))
-                      prev,cur=cur,nxt
-                      if cur!=start: loop.append(cur)
-                  if len(loop)>=3 and cur==start: loops.append(loop)
-              if not loops: raise RuntimeError('No closed outer boundary loop on guide panel: '+name)
-              loop=max(loops,key=len)
-              hull=[uv(source[i]) for i in loop]
-              if len(hull)<3: raise RuntimeError('Invalid guide boundary: '+name)
-              def inside_or_near(p, margin):
-                  x,y=p; inside=False; mind=1e9
-                  for k,a in enumerate(hull):
-                      b=hull[(k+1)%len(hull)]
-                      dx=b[0]-a[0]; dy=b[1]-a[1]
-                      t=max(0.0,min(1.0,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy+1e-12)))
-                      mind=min(mind,((x-(a[0]+t*dx))**2+(y-(a[1]+t*dy))**2)**0.5)
-                      if ((a[1]>y)!=(b[1]>y)) and x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1]+1e-12)+a[0]:
-                          inside=not inside
-                  return inside or mind<=margin
+              # Project every guide-panel vertex onto the body, then rebuild the guide
+              # panel with its original face topology. Select body faces by 3-D distance
+              # to this projected guide surface; do not flatten the ankle/heel into a 2-D
+              # polygon, which can collapse opposite sides and lose concave regions.
+              guide_polys=[list(p.vertices) for p in panel.data.polygons]
+              guide_bvh=BVHTree.FromPolygons(hits,guide_polys,all_triangles=False)
               centers=[f.calc_center_median() for f in bm.faces]
-              selected=set(); margin=0.003; max_surface_distance=0.045
+              selected=set(); surface_tolerance=0.006
               for i,c in enumerate(centers):
-                  if inside_or_near(uv(c),margin):
-                      if min((c-h).length for h in hits)<=max_surface_distance:
-                          selected.add(i)
+                  nearest=guide_bvh.find_nearest(c)
+                  if nearest and nearest[0] is not None and nearest[3] <= surface_tolerance:
+                      selected.add(i)
               # Keep the largest connected component to avoid grabbing the opposite leg/body.
               face_adj=defaultdict(set)
               for i,f in enumerate(bm.faces):
