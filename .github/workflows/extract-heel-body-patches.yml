@@ -34,6 +34,8 @@ jobs:
           bm=bmesh.new(); bm.from_mesh(body_eval.to_mesh())
           bm.transform(body.matrix_world)
           bm.normal_update()
+          bm.verts.ensure_lookup_table(); bm.edges.ensure_lookup_table(); bm.faces.ensure_lookup_table()
+          bm.verts.index_update(); bm.edges.index_update(); bm.faces.index_update()
           body_eval.to_mesh_clear()
           # Nearest surface correspondence from each old panel is used only to locate
           # the anatomical region; new geometry is copied from actual body faces.
@@ -140,7 +142,7 @@ jobs:
           bpy.ops.wm.save_as_mainfile(filepath='work/heel_body_surface_patches_preview.blend')
           print('PATCH_PREVIEW_COMPLETE',flush=True)
           PY
-          set -o pipefail
+          set -euo pipefail
           xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/extract.py 2>&1 | tee work/extract.log
       - name: Upload patch preview
         uses: actions/upload-artifact@v4
