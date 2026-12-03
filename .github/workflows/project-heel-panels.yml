@@ -70,6 +70,7 @@ jobs:
                   hit=bvh.find_nearest(body_inv @ p)
                   if not hit or hit[0] is None: raise RuntimeError('No body hit for '+name)
                   hp=body.matrix_world @ hit[0]
+                  dist=(hp-p).length
                   # Place the panel vertex directly on the body surface,
                   # offset along the actual body surface normal.
                   normal=(body.matrix_world.to_3x3() @ hit[1]).normalized()
@@ -138,6 +139,7 @@ jobs:
           bpy.ops.wm.save_as_mainfile(filepath='work/heel_panels_projected_preview.blend')
           print('PREVIEW_COMPLETE',flush=True)
           PY
+          set -o pipefail
           xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/project.py 2>&1 | tee work/project.log
       - name: Upload preview and model
         uses: actions/upload-artifact@v4
