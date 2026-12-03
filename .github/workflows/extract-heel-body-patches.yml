@@ -52,7 +52,7 @@ jobs:
                   h=bvh.find_nearest(body_inv @ p)
                   if h and h[0] is not None:
                       hits.append(body.matrix_world @ h[0])
-                      hit_normals.append((body.matrix_world.to_3x3() @ h[2]).normalized())
+                      hit_normals.append((body.matrix_world.to_3x3() @ h[1]).normalized())
               if len(hits)<10: raise RuntimeError('Too few body correspondences: '+name)
               # Use the old panel only as a 2-D region guide. The new patch topology
               # still comes from the body's own faces, not from the panel.
