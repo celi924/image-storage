@@ -1,0 +1,155 @@
+name: Extract heel cloth patches from body surface
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/extract-heel-body-patches.yml'
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libxkbcommon0
+          curl -L --fail --retry 3 -o blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz
+          tar -xf blender.tar.xz
+      - name: Download working blend
+        run: |
+          mkdir -p work
+          curl -L --fail --retry 3 -o work/source.blend https://raw.githubusercontent.com/celi924/image-storage/main/V_Stockings_Plain_sole_working.blend
+      - name: Extract body surface patches and render
+        run: |
+          cat > work/extract.py <<'PY'
+          import bpy, bmesh, math, os, json
+          from mathutils import Vector
+          from mathutils.bvhtree import BVHTree
+          from collections import defaultdict, deque
+          bpy.ops.wm.open_mainfile(filepath='work/source.blend')
+          body=bpy.data.objects['femalecustom']
+          deps=bpy.context.evaluated_depsgraph_get()
+          body_eval=body.evaluated_get(deps)
+          bm=bmesh.new(); bm.from_mesh(body_eval.to_mesh())
+          bm.transform(body.matrix_world)
+          bm.normal_update()
+          body_eval.to_mesh_clear()
+          # Nearest surface correspondence from each old panel is used only to locate
+          # the anatomical region; new geometry is copied from actual body faces.
+          body_mesh=body.data
+          bvh=BVHTree.FromObject(body,deps,epsilon=0.0)
+          body_inv=body.matrix_world.inverted()
+          report={}
+          extracted=[]
+          for name in ['Heel_Cloth','Heel_Cloth.001']:
+              panel=bpy.data.objects[name]
+              source=[panel.matrix_world @ v.co for v in panel.data.vertices]
+              hits=[]
+              for p in source:
+                  h=bvh.find_nearest(body_inv @ p)
+                  if h and h[0] is not None:
+                      hits.append(body.matrix_world @ h[0])
+              if len(hits)<10: raise RuntimeError('Too few body correspondences: '+name)
+              # Candidate face centroids are selected near the full correspondence cloud.
+              # The panel does not dictate the patch topology or vertex layout.
+              centers=[f.calc_center_median() for f in bm.faces]
+              normals=[f.normal.copy() for f in bm.faces]
+              selected=set()
+              threshold=0.018
+              for i,c in enumerate(centers):
+                  d=min((c-h).length for h in hits)
+                  if d<=threshold:
+                      selected.add(i)
+              # Keep the largest connected component to avoid grabbing the opposite leg/body.
+              face_adj=defaultdict(set)
+              for i,f in enumerate(bm.faces):
+                  for e in f.edges:
+                      for nf in e.link_faces:
+                          j=nf.index
+                          if j!=i: face_adj[i].add(j)
+              comps=[]
+              unseen=set(selected)
+              while unseen:
+                  seed=unseen.pop(); comp={seed}; q=[seed]
+                  while q:
+                      cur=q.pop()
+                      for nb in face_adj[cur]:
+                          if nb in unseen:
+                              unseen.remove(nb); comp.add(nb); q.append(nb)
+                  comps.append(comp)
+              comps.sort(key=len,reverse=True)
+              if not comps or len(comps[0])<20:
+                  raise RuntimeError(f'Patch too small for {name}: '+str([len(c) for c in comps[:8]]))
+              keep=comps[0]
+              # Extract exact body faces into a new independent mesh, retaining their surface curvature.
+              used=sorted({v for fi in keep for v in bm.faces[fi].verts},key=lambda v:v.index)
+              vmap={v:i for i,v in enumerate(used)}
+              verts=[tuple(v.co) for v in used]
+              faces=[[vmap[v] for v in bm.faces[fi].verts] for fi in sorted(keep)]
+              mesh=bpy.data.meshes.new(name+'_BodyPatchMesh'); mesh.from_pydata(verts,[],faces); mesh.update()
+              ob=bpy.data.objects.new(name+'_BodySurfacePatch',mesh); bpy.context.collection.objects.link(ob)
+              ob.matrix_world.identity()
+              for p in mesh.polygons: p.use_smooth=True
+              # Small outward offset avoids z-fighting while preserving body curvature.
+              for v in mesh.vertices:
+                  # average normals of corresponding body vertices
+                  orig=used[v.index]
+                  v.co += orig.normal.normalized()*0.0008
+              mesh.update()
+              extracted.append(ob)
+              edge_use=defaultdict(int)
+              for p in mesh.polygons:
+                  vs=list(p.vertices)
+                  for k in range(len(vs)): edge_use[tuple(sorted((vs[k],vs[(k+1)%len(vs)])))]+=1
+              boundary=sum(n==1 for n in edge_use.values())
+              report[name]={'source_panel_vertices':len(source),'correspondence_points':len(hits),
+                'selected_components':[len(c) for c in comps[:8]],'kept_faces':len(faces),
+                'patch_vertices':len(verts),'boundary_edges':boundary,
+                'patch_bounds':{'min':[min(v.co[i] for v in mesh.vertices) for i in range(3)],
+                                'max':[max(v.co[i] for v in mesh.vertices) for i in range(3)]}}
+              print('PATCH',name,report[name],flush=True)
+          bm.free()
+          # Preserve all original objects; render only the body, original stocking, sole and extracted patches.
+          scene=bpy.context.scene
+          keep_names={'femalecustom','V Stockings Plain.001','Left_Sole_Mesh.001',
+                      'Heel_Cloth','Heel_Cloth.001'}|{o.name for o in extracted}
+          for o in bpy.data.objects: o.hide_render=o.name not in keep_names
+          colors={'femalecustom':(0.4,0.4,0.4,1),'V Stockings Plain.001':(0.15,0.42,0.8,1),
+                  'Left_Sole_Mesh.001':(1,0.5,0.05,1),
+                  'Heel_Cloth_BodySurfacePatch':(0.1,0.9,0.35,1),
+                  'Heel_Cloth.001_BodySurfacePatch':(0.95,0.15,0.25,1)}
+          for n,c in colors.items():
+              if bpy.data.objects.get(n): bpy.data.objects[n].color=c
+          scene.render.engine='BLENDER_WORKBENCH'
+          scene.display.shading.light='STUDIO'; scene.display.shading.color_type='OBJECT'
+          scene.display.shading.show_shadows=True; scene.display.shading.show_cavity=True
+          scene.display.shading.cavity_type='BOTH'; scene.display.shading.background_type='WORLD'
+          scene.render.resolution_x=1200; scene.render.resolution_y=1000; scene.render.resolution_percentage=100
+          scene.render.image_settings.file_format='PNG'; scene.world.color=(0.055,0.055,0.055)
+          target=Vector((0.11,0.02,0.065))
+          cd=bpy.data.cameras.new('PatchPreviewCamera'); cam=bpy.data.objects.new('PatchPreviewCamera',cd); scene.collection.objects.link(cam); scene.camera=cam; cd.type='ORTHO'
+          def render(n,off,scale):
+              cam.location=target+Vector(off); cam.rotation_euler=(target-cam.location).to_track_quat('-Z','Y').to_euler()
+              cd.ortho_scale=scale; scene.render.filepath='work/'+n+'.png'; bpy.ops.render.render(write_still=True)
+              assert os.path.getsize(scene.render.filepath)>1000
+          render('patch_oblique',(0.38,-0.48,0.32),0.42)
+          render('patch_side',(0.52,0.0,0.08),0.36)
+          render('patch_bottom',(0,0,-0.5),0.38)
+          with open('work/patch_report.json','w') as f: json.dump(report,f,indent=2)
+          bpy.ops.wm.save_as_mainfile(filepath='work/heel_body_surface_patches_preview.blend')
+          print('PATCH_PREVIEW_COMPLETE',flush=True)
+          PY
+          set -o pipefail
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ./blender-5.3.0-linux-x64/blender -b --python work/extract.py 2>&1 | tee work/extract.log
+      - name: Upload patch preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: heel-body-surface-patches-preview
+          path: |
+            work/heel_body_surface_patches_preview.blend
+            work/patch_report.json
+            work/extract.log
+            work/patch_*.png
+          if-no-files-found: error
+          retention-days: 7
