@@ -167,5 +167,6 @@ jobs:
             work/patch_report.json
             work/extract.log
             work/patch_*.png
+            work/guide_panels_*.png
           if-no-files-found: error
           retention-days: 7
