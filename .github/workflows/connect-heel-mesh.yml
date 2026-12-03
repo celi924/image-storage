@@ -75,12 +75,14 @@ jobs:
                   hit=body_bvh.find_nearest(body_inv @ p)
                   if not hit or hit[0] is None: raise RuntimeError('No body surface hit: '+ob.name)
                   hp=body.matrix_world @ hit[0]
-                  direction=p-hp
-                  dist=direction.length
-                  if dist<1e-8:
+                  # Use the body's outward surface normal, not the vector from the
+                  # nearest point to the original panel vertex. The latter can point
+                  # diagonally across the foot and create folded / skewed heel panels.
+                  dist=(p-hp).length
+                  direction=body_normal_world(hp)
+                  if direction.length<1e-8:
                       direction=body.matrix_world.to_3x3() @ hit[1]
-                  else:
-                      direction.normalize()
+                      if direction.length>1e-8: direction.normalize()
                   v.co=inv @ (hp+direction*0.002)
                   ds.append(dist)
               ob.data.update()
