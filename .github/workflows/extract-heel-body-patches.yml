@@ -47,22 +47,54 @@ jobs:
           for name in ['Heel_Cloth','Heel_Cloth.001']:
               panel=bpy.data.objects[name]
               source=[panel.matrix_world @ v.co for v in panel.data.vertices]
-              hits=[]
+              hits=[]; hit_normals=[]
               for p in source:
                   h=bvh.find_nearest(body_inv @ p)
                   if h and h[0] is not None:
                       hits.append(body.matrix_world @ h[0])
+                      hit_normals.append((body.matrix_world.to_3x3() @ h[2]).normalized())
               if len(hits)<10: raise RuntimeError('Too few body correspondences: '+name)
-              # Candidate face centroids are selected near the full correspondence cloud.
-              # The panel does not dictate the patch topology or vertex layout.
+              # Use the old panel only as a 2-D region guide. The new patch topology
+              # still comes from the body's own faces, not from the panel.
+              n=sum(hit_normals, Vector()).normalized()
+              u=(source[-1]-source[0])
+              u=(u-n*u.dot(n)).normalized()
+              if u.length<1e-6: u=(source[1]-source[0]).normalized()
+              v=n.cross(u).normalized()
+              origin=sum(hits, Vector())/len(hits)
+              def uv(p):
+                  d=p-origin
+                  return (d.dot(u), d.dot(v))
+              pts=[uv(h) for h in hits]
+              # 2-D convex hull of the correspondence footprint.
+              pts=sorted(set(pts))
+              def cross2(o,a,b): return (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0])
+              lower=[]
+              for p in pts:
+                  while len(lower)>=2 and cross2(lower[-2],lower[-1],p)<=0: lower.pop()
+                  lower.append(p)
+              upper=[]
+              for p in reversed(pts):
+                  while len(upper)>=2 and cross2(upper[-2],upper[-1],p)<=0: upper.pop()
+                  upper.append(p)
+              hull=lower[:-1]+upper[:-1]
+              if len(hull)<3: raise RuntimeError('Invalid projected footprint: '+name)
+              def inside_or_near(p, margin):
+                  x,y=p; inside=False; mind=1e9
+                  for k,a in enumerate(hull):
+                      b=hull[(k+1)%len(hull)]
+                      dx=b[0]-a[0]; dy=b[1]-a[1]
+                      t=max(0.0,min(1.0,((x-a[0])*dx+(y-a[1])*dy)/(dx*dx+dy*dy+1e-12)))
+                      mind=min(mind,((x-(a[0]+t*dx))**2+(y-(a[1]+t*dy))**2)**0.5)
+                      if ((a[1]>y)!=(b[1]>y)) and x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1]+1e-12)+a[0]:
+                          inside=not inside
+                  return inside or mind<=margin
               centers=[f.calc_center_median() for f in bm.faces]
-              normals=[f.normal.copy() for f in bm.faces]
-              selected=set()
-              threshold=0.018
+              selected=set(); margin=0.007; max_surface_distance=0.045
               for i,c in enumerate(centers):
-                  d=min((c-h).length for h in hits)
-                  if d<=threshold:
-                      selected.add(i)
+                  if inside_or_near(uv(c),margin):
+                      if min((c-h).length for h in hits)<=max_surface_distance:
+                          selected.add(i)
               # Keep the largest connected component to avoid grabbing the opposite leg/body.
               face_adj=defaultdict(set)
               for i,f in enumerate(bm.faces):
@@ -114,9 +146,16 @@ jobs:
           bm.free()
           # Preserve all original objects; render only the body, original stocking, sole and extracted patches.
           scene=bpy.context.scene
-          keep_names={'femalecustom','V Stockings Plain.001','Left_Sole_Mesh.001',
-                      'Heel_Cloth','Heel_Cloth.001'}|{o.name for o in extracted}
-          for o in bpy.data.objects: o.hide_render=o.name not in keep_names
+          keep_names={'femalecustom','V Stockings Plain.001','Left_Sole_Mesh.001'}|{o.name for o in extracted}
+          for o in bpy.data.objects:
+              o.hide_render=o.name not in keep_names
+          # Keep the original flat panels in the file as editable backups, but hide them
+          # in the viewport and render so they cannot obscure the extracted body patches.
+          for old_name in ['Heel_Cloth','Heel_Cloth.001']:
+              old_ob=bpy.data.objects.get(old_name)
+              if old_ob:
+                  old_ob.hide_set(True)
+                  old_ob.hide_render=True
           colors={'femalecustom':(0.4,0.4,0.4,1),'V Stockings Plain.001':(0.15,0.42,0.8,1),
                   'Left_Sole_Mesh.001':(1,0.5,0.05,1),
                   'Heel_Cloth_BodySurfacePatch':(0.1,0.9,0.35,1),
