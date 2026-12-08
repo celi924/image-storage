@@ -1,0 +1,41 @@
+name: Extract OBD2 Scanner APKS
+
+on:
+  push:
+    paths:
+      - ".github/workflows/extract-obd-apks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the published APKS asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.0 \
+            --repo celi924/image-storage \
+            --pattern "OBD.Android_5.1.apks"
+
+      - name: Verify and extract the APKS archive
+        run: |
+          echo "78a4e4323adee5b9e84c212a336105155b565d348fe25b04e8b8c293829b8452  OBD.Android_5.1.apks" | sha256sum --check
+          unzip -t OBD.Android_5.1.apks
+          mkdir extracted
+          unzip -q OBD.Android_5.1.apks -d extracted
+          find extracted -maxdepth 3 -type f -printf '%P\t%s bytes\n' | sort > asset-manifest.txt
+          cat asset-manifest.txt
+
+      - name: Upload extracted APK files for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: obd2-scanner-apks-extracted
+          path: |
+            extracted/
+            asset-manifest.txt
+          if-no-files-found: error
+          retention-days: 7
