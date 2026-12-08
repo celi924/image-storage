@@ -1,0 +1,53 @@
+name: Decode OBD2 Scanner Resources
+
+on:
+  push:
+    paths:
+      - ".github/workflows/decode-obd-apks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  decode:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and extract the verified APKS archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.0 --repo celi924/image-storage --pattern "OBD.Android_5.1.apks"
+          echo "78a4e4323adee5b9e84c212a336105155b565d348fe25b04e8b8c293829b8452  OBD.Android_5.1.apks" | sha256sum --check
+          mkdir apks
+          unzip -q OBD.Android_5.1.apks -d apks
+
+      - name: Install APKTool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool
+
+      - name: Decode application and density resources
+        run: |
+          mkdir -p decoded
+          apktool d -f -s apks/base.apk -o decoded/base
+          if [ -f apks/split_config.xxxhdpi.apk ]; then
+            apktool d -f -s apks/split_config.xxxhdpi.apk -o decoded/xxxhdpi
+          fi
+          mkdir -p resource-review/base resource-review/xxxhdpi
+          cp decoded/base/AndroidManifest.xml decoded/base/apktool.yml resource-review/base/
+          cp -a decoded/base/res/values* resource-review/base/ 2>/dev/null || true
+          if [ -d decoded/xxxhdpi ]; then
+            cp decoded/xxxhdpi/AndroidManifest.xml decoded/xxxhdpi/apktool.yml resource-review/xxxhdpi/
+            cp -a decoded/xxxhdpi/res/values* resource-review/xxxhdpi/ 2>/dev/null || true
+          fi
+          find resource-review -type f -printf '%P\t%s bytes\n' | sort > resource-review/FILE-LIST.txt
+          cat resource-review/FILE-LIST.txt
+
+      - name: Upload decoded resource review
+        uses: actions/upload-artifact@v4
+        with:
+          name: obd2-scanner-decoded-resources
+          path: resource-review/
+          if-no-files-found: error
+          retention-days: 7
