@@ -1,0 +1,88 @@
+name: Build OBD2 Scanner Chinese APK Set
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-obd2-chinese.yml"
+      - "localization/obd2-scanner-zh-rCN-merged-resources.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify localization package
+        run: |
+          test -f localization/obd2-scanner-zh-rCN-merged-resources.zip
+          unzip -t localization/obd2-scanner-zh-rCN-merged-resources.zip
+          mkdir -p localization
+          unzip -oq localization/obd2-scanner-zh-rCN-merged-resources.zip -d localization/package
+          test -s localization/package/res/values-zh-rCN/strings.xml
+
+      - name: Download and verify original APK set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.0 --repo celi924/image-storage --pattern "OBD.Android_5.1.apks"
+          echo "78a4e4323adee5b9e84c212a336105155b565d348fe25b04e8b8c293829b8452  OBD.Android_5.1.apks" | sha256sum --check
+          mkdir -p original
+          unzip -q OBD.Android_5.1.apks -d original
+          test -s original/base.apk
+          test -s original/split_config.arm64_v8a.apk
+          test -s original/split_config.xxxhdpi.apk
+
+      - name: Install APKTool and Android build tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install APKTool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool
+          sdkmanager "build-tools;35.0.0"
+
+      - name: Inject Chinese resources and rebuild base APK
+        run: |
+          apktool d -f -s original/base.apk -o decoded
+          mkdir -p decoded/res/values-zh-rCN
+          cp localization/package/res/values-zh-rCN/strings.xml decoded/res/values-zh-rCN/strings.xml
+          apktool b decoded -o unsigned-base.apk
+
+      - name: Align and sign all APK splits with one key
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p signed
+          "$BT/zipalign" -f -p 4 unsigned-base.apk signed/base.apk
+          "$BT/zipalign" -f -p 4 original/split_config.arm64_v8a.apk signed/split_config.arm64_v8a.apk
+          "$BT/zipalign" -f -p 4 original/split_config.xxxhdpi.apk signed/split_config.xxxhdpi.apk
+          STOREPASS="$(openssl rand -hex 16)"
+          KEYALIAS="obd2zh"
+          keytool -genkeypair -v -keystore obd2zh-release.jks -storepass "$STOREPASS" -keypass "$STOREPASS" -alias "$KEYALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OBD2 Scanner Chinese Build, OU=Localization, O=Local Build, L=Unknown, ST=Unknown, C=JP"
+          for apk in signed/*.apk; do
+            "$BT/apksigner" sign --ks obd2zh-release.jks --ks-key-alias "$KEYALIAS" --ks-pass "pass:$STOREPASS" --key-pass "pass:$STOREPASS" "$apk"
+            "$BT/apksigner" verify --verbose "$apk"
+          done
+          printf 'Keystore password: %s\nAlias: %s\n' "$STOREPASS" "$KEYALIAS" > signing-info.txt
+
+      - name: Package installable split set
+        run: |
+          cp OBD.Android_5.1.apks signed/original-apks-metadata-source.apks
+          (cd signed && zip -q ../OBD2-Scanner-zh-rCN-signed-splits.zip base.apk split_config.arm64_v8a.apk split_config.xxxhdpi.apk)
+          zip -q OBD2-Scanner-zh-rCN-signed-splits.zip obd2zh-release.jks signing-info.txt
+
+      - name: Upload signed APK set and signing key
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBD2-Scanner-zh-rCN-signed-build
+          path: |
+            OBD2-Scanner-zh-rCN-signed-splits.zip
+            obd2zh-release.jks
+            signing-info.txt
+          if-no-files-found: error
+          retention-days: 30
