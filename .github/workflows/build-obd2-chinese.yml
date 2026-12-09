@@ -37,8 +37,10 @@ jobs:
           test -s original/split_config.arm64_v8a.apk
           test -s original/split_config.xxxhdpi.apk
 
-      - name: Install APKTool and Android build tools
+      - name: Install Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install APKTool
         run: |
