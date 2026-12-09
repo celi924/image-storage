@@ -1,0 +1,74 @@
+name: Build OBD2 Original Control APK Set (Retry)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-obd2-control-retry.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-control:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and verify original APK set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v1.0 --repo celi924/image-storage --pattern "OBD.Android_5.1.apks"
+          echo "78a4e4323adee5b9e84c212a336105155b565d348fe25b04e8b8c293829b8452  OBD.Android_5.1.apks" | sha256sum --check
+          mkdir -p original
+          unzip -q OBD.Android_5.1.apks -d original
+          test -s original/base.apk
+          test -s original/split_config.arm64_v8a.apk
+          test -s original/split_config.xxxhdpi.apk
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android build tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install build tools
+        run: sdkmanager "build-tools;35.0.0"
+
+      - name: Sign original APKs without rebuilding resources
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p signed
+          for apk in original/*.apk; do
+            name="$(basename "$apk")"
+            "$BT/zipalign" -f -p 4 "$apk" "signed/$name"
+          done
+          STOREPASS="$(openssl rand -hex 16)"
+          KEYALIAS="obd2control"
+          keytool -genkeypair -keystore obd2-control-release.jks -storepass "$STOREPASS" -keypass "$STOREPASS" -alias "$KEYALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OBD2 Original Control Build, OU=Localization Test, O=Local Build, C=JP"
+          for apk in signed/*.apk; do
+            "$BT/apksigner" sign --ks obd2-control-release.jks --ks-key-alias "$KEYALIAS" --ks-pass "pass:$STOREPASS" --key-pass "pass:$STOREPASS" "$apk"
+            "$BT/apksigner" verify --verbose "$apk"
+          done
+          printf 'Keystore password: %s\nAlias: %s\n' "$STOREPASS" "$KEYALIAS" > signing-info.txt
+
+      - name: Package control set
+        run: |
+          (cd signed && zip -q ../OBD2-Original-Control-splits.zip base.apk split_config.arm64_v8a.apk split_config.xxxhdpi.apk)
+          zip -q OBD2-Original-Control-splits.zip obd2-control-release.jks signing-info.txt
+
+      - name: Upload control set
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBD2-Original-Control-signed-build
+          path: |
+            OBD2-Original-Control-splits.zip
+            obd2-control-release.jks
+            signing-info.txt
+          retention-days: 30
