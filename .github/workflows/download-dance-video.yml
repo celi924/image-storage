@@ -25,3 +25,5 @@ jobs:
           path: 3.-._38800196016.mp4
           if-no-files-found: error
           retention-days: 1
+
+# Re-trigger workflow after initial workflow registration.
