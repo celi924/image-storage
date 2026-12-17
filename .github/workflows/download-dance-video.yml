@@ -1,0 +1,27 @@
+name: Download dance video
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/download-dance-video.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release video
+        run: |
+          curl --fail --location --retry 3 \
+            "https://github.com/celi924/image-storage/releases/download/test/3.-._38800196016.mp4" \
+            --output "3.-._38800196016.mp4"
+          test "$(stat -c%s '3.-._38800196016.mp4')" -gt 80000000
+      - name: Upload video as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dance-video-mp4
+          path: 3.-._38800196016.mp4
+          if-no-files-found: error
+          retention-days: 1
